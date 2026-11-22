@@ -586,19 +586,27 @@ class AudioCodec:
                 # 关闭时：识别用原始近端，唤醒用能量门限（喇叭回声约
                 # 参考的 0.2~0.6 倍，人靠近说话更高）。
                 wake_pcm = pcm
+                far_active = self._far_rms > 400.0
                 use_aec = self.aec.available and self.aec_enabled and (
-                    capturing or self._far_rms > 400.0
+                    capturing or far_active
                 )
+                wake_aec_used = False
                 if use_aec:
                     if sync != self._capture_sync or skipped:
                         self.aec.calibrate()
                         self._capture_sync = sync
                     n_sub = self.input_frame_size // self.aec.sub_frame_size
                     far = self.aec.pop_reference(max(1, n_sub))
-                    wake_pcm = self.aec.process(pcm, far)
+                    aec_out = self.aec.process(pcm, far)
                     self._aec_frames += 1
                     if capturing:
-                        pcm = wake_pcm
+                        pcm = aec_out
+                    # 喇叭静音时 AEC 无事可做，却会把近端压低（实测唤醒分
+                    # 0.48 → 0.006）。唤醒喂流只在真放音时才吃 AEC 输出；
+                    # 上送链路保持原样。
+                    if far_active:
+                        wake_pcm = aec_out
+                        wake_aec_used = True
                 else:
                     try:
                         near = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
@@ -611,7 +619,7 @@ class AudioCodec:
                 # Product capture gain runs once in this worker, after AEC,
                 # without changing its near/far levels or the real-time callback.
                 pcm = self.input_transform(pcm)
-                self.wake_aec_active = use_aec
+                self.wake_aec_active = wake_aec_used
                 if idle_sink is not None:
                     idle_sink(self.input_transform(wake_pcm), captured_at, overflows, sequence)
                 # Use the same encoder for the short wake history and live frames.

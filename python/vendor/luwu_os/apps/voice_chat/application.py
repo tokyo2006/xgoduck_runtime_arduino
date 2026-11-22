@@ -489,8 +489,25 @@ class Application:
                 self._play_wake_sound()
         elif self.state == DeviceState.IDLE:
             await self.start_chat(wake_word=self._wake_word())
+        elif self.state == DeviceState.LISTENING:
+            # 会话已开时又喊了一次唤醒词: 丢掉这轮提问, 重新打招呼,
+            # 而不是把「小鸭小鸭」当成问题喂给模型。
+            print("[app] 会话中重复唤醒, 重新打招呼")
+            self._back_to_idle()
+            await self.start_chat(wake_word=self._wake_word())
         else:
             return
+
+    # 同音误识别很常见: 小鸭/小丫/小亚/小呀... 只接受短句 + 限定字集,
+    # 避免「好呀」「哎呀」这类口头禅误触发。
+    _WAKE_CHARS = set("小晓筱鸭丫亚呀压鸦吖")
+
+    def _looks_like_wake_word(self, text: str) -> bool:
+        if self._lang() == "en":
+            return "".join((text or "").lower().split()) in (
+                "hiluka", "hailuka", "hailuca", "hyluka")
+        cleaned = "".join(ch for ch in (text or "") if ch not in "，。！？、,.!?…~—- 　")
+        return 2 <= len(cleaned) <= 8 and set(cleaned) <= self._WAKE_CHARS
 
     def _on_activation_code(self, code, message):
         """OTA 验证码提示钩子 (可接屏幕/TTS)"""
@@ -889,6 +906,11 @@ class Application:
             text = data.get("text", "")
             if text:
                 print(f"[app] >> 用户: {text}")
+                if self.state == DeviceState.LISTENING and self._looks_like_wake_word(text):
+                    # 兜底: 唤醒检测漏了但这句明显就是唤醒词, 同样按重新打招呼处理
+                    print("[app] 识别到唤醒词 -> 重新打招呼")
+                    self._spawn(self._handle_wakeword())
+                    return
                 self._notify_status(self.state, text)
                 # 播报中收到 STT = 服务端 VAD 已确认打断, 立即清掉残余 TTS 音频
                 # (打断发生到服务端停发 TTS 有 RTT 窗口, 队列里会残留几百毫秒)
