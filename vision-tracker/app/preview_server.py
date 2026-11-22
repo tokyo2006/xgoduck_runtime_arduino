@@ -152,12 +152,17 @@ PAGE_HTML = r"""<!doctype html>
       <h2>人脸识别</h2>
       <div class="body">
         <div class="controls">
-          <input id="faceName" placeholder="称呼，例如爸爸"
-                 style="flex:1;min-width:120px;background:#0b1319;border:1px solid #1d2c38;color:#e6edf3;border-radius:7px;padding:8px 10px">
-          <button id="faceEnroll">登记当前画面</button>
+          <button id="faceCam">打开摄像头</button>
+          <button id="faceNew" class="ghost">＋ 新增识别对象</button>
           <button id="faceTest" class="ghost">测试识别</button>
         </div>
+        <div class="controls" style="margin-top:8px">
+          <input id="faceName" placeholder="输入称呼，例如爸爸"
+                 style="flex:1;min-width:120px;background:#0b1319;border:1px solid #1d2c38;color:#e6edf3;border-radius:7px;padding:8px 10px">
+          <button id="faceEnroll" disabled>登记当前画面</button>
+        </div>
         <div id="faceResult" class="muted" style="margin-top:8px"></div>
+        <div id="faceShots" class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px"></div>
         <div id="faceList" style="margin-top:8px"></div>
       </div>
     </section>
@@ -248,6 +253,29 @@ async function control(action, target){
 $('startPerson').onclick = () => control('start','person');
 $('startBall').onclick = () => control('start','ball');
 $('stop').onclick = () => control('stop');
+let faceCamOn = false;
+$('faceCam').onclick = async () => {
+  try{
+    const d = await (await fetch('/faces/camera/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})).json();
+    if(d.error) throw new Error(d.error);
+    faceCamOn = true;
+    $('faceCam').textContent = '摄像头已打开';
+    $('faceCam').disabled = true;
+    $('faceEnroll').disabled = false;
+    $('faceResult').textContent = '摄像头已打开，输入称呼后点「登记当前画面」';
+  }catch(e){ $('faceResult').textContent = '打开摄像头失败：' + e.message; }
+};
+$('faceNew').onclick = () => {
+  $('faceName').value = '';
+  $('faceName').focus();
+  $('faceResult').textContent = '输入新成员的称呼，然后点「登记当前画面」';
+};
+function addShot(blob){
+  const img = document.createElement('img');
+  img.src = URL.createObjectURL(blob);
+  img.style.cssText = 'width:72px;height:72px;object-fit:cover;border-radius:6px;border:1px solid #1d2c38';
+  $('faceShots').prepend(img);
+}
 async function grabFrame(){
   const r = await fetch('/snapshot.jpg?t=' + Date.now(), {cache:'no-store'});
   if(!r.ok) throw new Error('摄像头还没准备好（板子需通电）');
@@ -275,6 +303,7 @@ $('faceEnroll').onclick = async () => {
   if(!name){ $('faceResult').textContent = '先填称呼'; return; }
   try{
     const blob = await grabFrame();
+    addShot(blob);
     const d = await postFace('/faces/enroll?name=' + encodeURIComponent(name), blob);
     $('faceResult').textContent = d.error ? ('失败：' + d.error) : `已登记 ${d.name}（共 ${d.samples} 张）`;
     refreshFaces();
@@ -294,7 +323,7 @@ setInterval(poll, 500); poll();
 </html>
 """
 
-def _make_handler(hub, faces=None, frame_url=None):
+def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera_stop_url=None):
     class Handler(server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -344,6 +373,18 @@ def _make_handler(hub, faces=None, frame_url=None):
                         self._json(result)
                 else:
                     self._json(faces.identify(data))
+                return
+            if self.path in ("/faces/camera/start", "/faces/camera/stop"):
+                import requests as _requests
+                url = camera_start_url if self.path.endswith("start") else camera_stop_url
+                if not url:
+                    self._json({"error": "camera url not configured"}, 503)
+                    return
+                try:
+                    resp = _requests.post(url, json={}, headers={"X-Device-Test": "1"}, timeout=6)
+                    self._json({"ok": resp.status_code == 200})
+                except Exception as exc:
+                    self._json({"error": str(exc)}, 502)
                 return
             if self.path != "/control":
                 self.send_error(404)
@@ -480,10 +521,14 @@ def _make_handler(hub, faces=None, frame_url=None):
 
 
 class PreviewServer:
-    def __init__(self, host="0.0.0.0", port=8099, faces=None, frame_url=None):
+    def __init__(self, host="0.0.0.0", port=8099, faces=None, frame_url=None,
+                 camera_start_url=None, camera_stop_url=None):
         self.hub = FrameHub()
         self.httpd = server.ThreadingHTTPServer(
-            (host, port), _make_handler(self.hub, faces=faces, frame_url=frame_url)
+            (host, port),
+            _make_handler(self.hub, faces=faces, frame_url=frame_url,
+                          camera_start_url=camera_start_url,
+                          camera_stop_url=camera_stop_url),
         )
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
