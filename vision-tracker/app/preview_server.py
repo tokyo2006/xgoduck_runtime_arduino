@@ -102,7 +102,7 @@ PAGE_HTML = r"""<!doctype html>
   <section class="card">
     <h2>实时画面</h2>
     <div class="stream-wrap">
-      <img id="stream" src="/snapshot.jpg" alt="camera">
+      <img id="stream" src="/snapshot.jpg" alt="camera" onerror="this.src='/snapshot.jpg?t='+Date.now()">
       <div class="hud">
         <span class="tag">目标 <b id="target">--</b></span>
         <span class="tag">轨迹 <b id="tracks">0</b></span>
@@ -198,7 +198,7 @@ function drawHeat(grid){
     ctx.fillRect(col*cell+gap/2, r*cell+gap/2, cell-gap, cell-gap);
   }
 }
-let streamMode = '';
+let streamMode = 'snapshot';
 function syncStream(tracking){
   if(tracking && streamMode !== 'mjpeg'){
     streamMode = 'mjpeg';
