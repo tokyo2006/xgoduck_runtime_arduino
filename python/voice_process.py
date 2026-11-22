@@ -5,6 +5,9 @@ import contextlib
 import io
 import json
 import os
+os.environ.setdefault('TZ', 'Asia/Shanghai')
+import time as _time
+_time.tzset()
 from pathlib import Path
 import signal
 import subprocess
@@ -371,8 +374,17 @@ class Runtime:
                 print('[reminder] poll error:', type(exc).__name__, exc, flush=True)
                 continue
 
+    async def _wait_for_clock(self, timeout=12.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if time.time() > 1735689600:  # 2025-01-01
+                return
+            await asyncio.sleep(0.5)
+        print('[voice] clock not synced yet; continuing', flush=True)
+
     async def run(self):
         self.loop = asyncio.get_running_loop()
+        await self._wait_for_clock()
         from voice_media import AudioGate, MediaBench, start_media
         self.gate = AudioGate(self)
         self.bench = MediaBench(self.config, self.volume, self.gate)

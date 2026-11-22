@@ -1,6 +1,9 @@
 import threading
 import sys
 import os
+os.environ.setdefault('TZ', 'Asia/Shanghai')
+import time as _time
+_time.tzset()
 import secrets
 from urllib.parse import urlsplit
 
