@@ -341,19 +341,25 @@ class Application:
                     fh.flush()
         except Exception:
             pass
+        raw_pcm = pcm
         try:
-            # AEC 链路的近端音频幅度被压得很低（实测 audio_level≈67），
-            # 唤醒模型的分数永远打不到阈值，这里按 RMS 归一化后再喂。
-            if getattr(self.audio, 'aec_enabled', False) and pcm:
+            # 增益策略（2026-11-22 实测）：
+            # - 待机原始近端：固定 ×12。逐块归一化会把每 60ms 都拉到 RMS 3000，
+            #   相当于把底噪（RMS≈130）放大 23 倍到说话响度，信噪比被抹平，
+            #   同一段真人语音得分从 0.37~0.74 掉到 0.06~0.43。
+            # - AEC 链路：近端幅度被压得很低（实测 audio_level≈67），
+            #   仍按 RMS 归一化后再喂，保证播报中喊唤醒词能打断。
+            if pcm:
                 import numpy as _np
                 samples = _np.frombuffer(pcm, dtype=_np.int16).astype(_np.float32)
-                rms = float(_np.sqrt(_np.mean(samples * samples))) or 1.0
-                target = 3000.0
-                gain = 1.0
-                if rms < target:
-                    gain = min(30.0, target / rms)
-                    samples = _np.clip(samples * gain, -32768, 32767)
-                    pcm = samples.astype(_np.int16).tobytes()
+                if getattr(self.audio, 'wake_aec_active', False):
+                    rms = float(_np.sqrt(_np.mean(samples * samples))) or 1.0
+                    if rms < 3000.0:
+                        samples = _np.clip(samples * min(30.0, 3000.0 / rms), -32768, 32767)
+                else:
+                    samples = _np.clip(samples * 12.0, -32768, 32767)
+                pcm = samples.astype(_np.int16).tobytes()
+            self._wake_dump(raw_pcm, pcm)
             self.wakeword.feed_pcm(pcm, captured_at, overflows, sequence)
         except Exception as exc:
             try:
@@ -362,6 +368,22 @@ class Application:
                     fh.flush()
             except Exception:
                 pass
+
+    def _wake_dump(self, raw_pcm, fed_pcm):
+        """诊断: /tmp/wake_dump_on 存在时落盘唤醒喂流 (raw 与增益后各 8MB 上限)."""
+        try:
+            if not os.path.exists("/tmp/wake_dump_on"):
+                return
+            used = getattr(self, "_wake_dump_bytes", 0)
+            if used > 8_000_000:
+                return
+            with open("/tmp/wake_raw.pcm", "ab") as fh:
+                fh.write(raw_pcm)
+            with open("/tmp/wake_fed.pcm", "ab") as fh:
+                fh.write(fed_pcm)
+            self._wake_dump_bytes = used + len(raw_pcm)
+        except Exception:
+            pass
 
     def _resume_wakeword(self):
         if self.wakeword is None:
@@ -622,18 +644,28 @@ class Application:
 
 
     async def _speaking_guard(self):
-        """播报结束后若状态卡在 speaking，超过 10 秒自动回待机。"""
+        """播报结束后若状态卡在 speaking，自动回待机。"""
         idle_since = None
-        for _ in range(60):
+        started = time.monotonic()
+        for _ in range(240):
             await asyncio.sleep(1)
             if self.state != DeviceState.SPEAKING:
                 return
-            playing = self.audio is not None and not self.audio.is_playback_idle()
-            if playing:
+            buffered = 0.0
+            try:
+                status = self.audio.playback_status() if self.audio else {}
+                buffered = float(status.get("pcm_buffer_ms") or 0) + float(
+                    status.get("queued_audio_ms") or 0
+                )
+            except Exception:
+                buffered = 0.0
+            if buffered > 50:
                 idle_since = None
-                continue
-            idle_since = idle_since or time.monotonic()
-            if time.monotonic() - idle_since >= 10:
+            else:
+                idle_since = idle_since or time.monotonic()
+            if (idle_since and time.monotonic() - idle_since >= 10) or (
+                time.monotonic() - started >= 180
+            ):
                 print("[app] speaking 状态卡死，自动回待机", flush=True)
                 self._back_to_idle()
                 return

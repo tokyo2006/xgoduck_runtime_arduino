@@ -338,6 +338,7 @@ class AudioCodec:
         self.output_stream = None
         self._running = False
         self._capture_enabled = False  # 是否真正编码上送 (由状态机控制)
+        self.wake_aec_active = False  # 本帧唤醒喂流是否经过 AEC (消费方据此选增益)
         self._capture_thread = None
         self._play_thread = None
         # 输出回调的解码 PCM 缓冲 (播放线程填充, 回调消费)
@@ -610,6 +611,7 @@ class AudioCodec:
                 # Product capture gain runs once in this worker, after AEC,
                 # without changing its near/far levels or the real-time callback.
                 pcm = self.input_transform(pcm)
+                self.wake_aec_active = use_aec
                 if idle_sink is not None:
                     idle_sink(self.input_transform(wake_pcm), captured_at, overflows, sequence)
                 # Use the same encoder for the short wake history and live frames.
