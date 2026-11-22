@@ -346,13 +346,17 @@ class Runtime:
                 ) as resp:
                     data = json.load(resp)
                 for item in data.get('reminders') or []:
+                    print('[reminder] due', item.get('id'), item.get('text'),
+                          'state=', getattr(app, 'state', '?'), flush=True)
                     future = asyncio.run_coroutine_threadsafe(
                         app.notify(item.get('text', '')), self.loop
                     )
                     try:
                         spoken = future.result(timeout=15)
-                    except Exception:
+                    except Exception as exc:
+                        print('[reminder] notify error:', type(exc).__name__, exc, flush=True)
                         spoken = False
+                    print('[reminder] notify ->', spoken, flush=True)
                     if not spoken:
                         continue
                     body = json.dumps({'id': item.get('id')}).encode()
