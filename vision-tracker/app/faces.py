@@ -141,10 +141,12 @@ class FaceStore:
             return None
         best_name, best_score = ranked[0]
         second = ranked[1][1] if len(ranked) > 1 else 0.0
+        detail = {name: round(score, 3) for name, score in ranked[:5]}
         if best_score >= threshold and (best_score - second) >= margin:
             return {"name": best_name, "score": round(best_score, 3),
-                    "second": round(second, 3)}
-        return {"name": None, "score": round(best_score, 3), "second": round(second, 3)}
+                    "second": round(second, 3), "scores": detail}
+        return {"name": None, "score": round(best_score, 3), "second": round(second, 3),
+                "scores": detail}
 
 
 class FaceService:
@@ -188,7 +190,8 @@ class FaceService:
         else:
             result = {"name": None, "score": best.get("score", 0.0)}
         print(f"[faces] identify name={result.get('name')} faces={len(vectors)} "
-              f"names={distinct} score={result.get('score')}", flush=True)
+              f"names={distinct} score={result.get('score')} "
+              f"scores={result.get('scores')}", flush=True)
         return result
 
     def _samples(self, name):
