@@ -34,12 +34,13 @@ class FaceEngine:
     def available(self):
         return self.detector is not None and self.recognizer is not None
 
-    def embed(self, jpeg: bytes):
+    def embed_all(self, jpeg: bytes, max_faces=4):
+        """Return embeddings for every usable face, largest first."""
         if not self.available or not jpeg:
-            return None
+            return []
         img = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
-            return None
+            return []
         h, w = img.shape[:2]
         scale = min(1.0, 480.0 / max(1, w))
         if scale < 1.0:
@@ -49,21 +50,28 @@ class FaceEngine:
         try:
             _, faces = self.detector.detect(img)
         except Exception:
-            return None
+            return []
         if faces is None or len(faces) == 0:
-            return None
-        face = max(faces, key=lambda f: float(f[2] * f[3]))
-        if float(face[2]) < self.min_size or float(face[3]) < self.min_size:
-            return None
-        try:
-            aligned = self.recognizer.alignCrop(img, face)
-            vec = self.recognizer.feature(aligned).flatten().astype(np.float32)
-        except Exception:
-            return None
-        norm = float(np.linalg.norm(vec))
-        if norm <= 0 or not np.isfinite(norm):
-            return None
-        return vec / norm
+            return []
+        ordered = sorted(faces, key=lambda f: float(f[2] * f[3]), reverse=True)[:max_faces]
+        out = []
+        for face in ordered:
+            if float(face[2]) < self.min_size or float(face[3]) < self.min_size:
+                continue
+            try:
+                aligned = self.recognizer.alignCrop(img, face)
+                vec = self.recognizer.feature(aligned).flatten().astype(np.float32)
+            except Exception:
+                continue
+            norm = float(np.linalg.norm(vec))
+            if norm <= 0 or not np.isfinite(norm):
+                continue
+            out.append(vec / norm)
+        return out
+
+    def embed(self, jpeg: bytes):
+        faces = self.embed_all(jpeg, max_faces=1)
+        return faces[0] if faces else None
 
 
 class FaceStore:
@@ -160,15 +168,28 @@ class FaceService:
         return {"name": name, "samples": self._samples(name)}
 
     def identify(self, jpeg):
-        vec = self.engine.embed(jpeg)
-        if vec is None:
+        vectors = self.engine.embed_all(jpeg)
+        if not vectors:
             return {"name": None, "score": 0.0, "reason": "no_face"}
-        hit = self.store.identify(vec, self.threshold, self.margin) or {
-            "name": None, "score": 0.0
-        }
-        print(f"[faces] identify name={hit.get('name')} score={hit.get('score')} "
-              f"second={hit.get('second')}", flush=True)
-        return hit
+        names = []
+        best = {"name": None, "score": 0.0}
+        for vec in vectors:
+            hit = self.store.identify(vec, self.threshold, self.margin) or {}
+            if hit.get("name"):
+                names.append(hit["name"])
+                if hit.get("score", 0) > best.get("score", 0):
+                    best = hit
+        distinct = sorted(set(names))
+        if len(distinct) == 1:
+            result = {"name": distinct[0], "score": best.get("score", 0.0),
+                      "second": best.get("second")}
+        elif len(distinct) > 1:
+            result = {"name": None, "ambiguous": distinct, "score": best.get("score", 0.0)}
+        else:
+            result = {"name": None, "score": best.get("score", 0.0)}
+        print(f"[faces] identify name={result.get('name')} faces={len(vectors)} "
+              f"names={distinct} score={result.get('score')}", flush=True)
+        return result
 
     def _samples(self, name):
         for row in self.store.list_people():
