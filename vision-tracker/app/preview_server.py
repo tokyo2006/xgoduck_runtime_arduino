@@ -102,7 +102,7 @@ PAGE_HTML = r"""<!doctype html>
   <section class="card">
     <h2>实时画面</h2>
     <div class="stream-wrap">
-      <img id="stream" src="/stream.mjpg" alt="camera">
+      <img id="stream" src="/snapshot.jpg" alt="camera">
       <div class="hud">
         <span class="tag">目标 <b id="target">--</b></span>
         <span class="tag">轨迹 <b id="tracks">0</b></span>
@@ -193,11 +193,25 @@ function drawHeat(grid){
     ctx.fillRect(col*cell+gap/2, r*cell+gap/2, cell-gap, cell-gap);
   }
 }
+let streamMode = '';
+function syncStream(tracking){
+  if(tracking && streamMode !== 'mjpeg'){
+    streamMode = 'mjpeg';
+    $('stream').src = '/stream.mjpg?t=' + Date.now();
+  }else if(!tracking && streamMode !== 'snapshot'){
+    streamMode = 'snapshot';
+  }
+}
+setInterval(() => {
+  if(streamMode === 'snapshot'){ $('stream').src = '/snapshot.jpg?t=' + Date.now(); }
+}, 600);
+
 async function poll(){
   try{
     const r = await fetch('/status.json', {cache:'no-store'});
     const d = await r.json();
     const st = (d.state || 'unknown');
+    syncStream(st === 'tracking');
     $('state').textContent = st === 'tracking' ? 'TRACKING' : st.toUpperCase();
     $('state').className = 'pill ' + (st === 'tracking' ? 'ok' : '');
     $('fps').textContent = (d.fps ?? 0) + ' fps';
