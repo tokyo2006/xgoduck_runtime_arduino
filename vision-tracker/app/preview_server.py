@@ -294,10 +294,18 @@ async function refreshFaces(){
     if(!d.people.length){ box.innerHTML = '<div class="muted">还没有登记人脸</div>'; return; }
     box.innerHTML = d.people.map(p =>
       `<div class="row"><span>${p.name} <span class="pill">${p.samples} 张</span></span>
-       <button class="ghost" data-face="${encodeURIComponent(p.name)}">删除</button></div>`).join('');
+       <span><button class="ghost" data-pick="${encodeURIComponent(p.name)}">追加画面</button>
+       <button class="ghost" data-face="${encodeURIComponent(p.name)}">删除</button></span></div>`).join('');
     box.querySelectorAll('[data-face]').forEach(b => b.onclick = async () => {
       await fetch('/faces/' + b.dataset.face, {method:'DELETE'});
       refreshFaces();
+    });
+    box.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
+      const name = decodeURIComponent(b.dataset.pick);
+      $('faceName').value = name;
+      $('faceName').focus();
+      if(!faceCamOn){ $('faceResult').textContent = '先点「打开摄像头」，再点「登记当前画面」追加 ' + name; }
+      else{ $('faceResult').textContent = '正在为 ' + name + ' 追加画面，点「登记当前画面」'; }
     });
   }catch(e){}
 }
