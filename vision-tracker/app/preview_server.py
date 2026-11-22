@@ -47,49 +47,6 @@ class FrameHub:
             return self._seq, self._jpeg, self._status
 
 
-class LivePreview:
-    """Proxy the board MJPEG stream into the hub while tracking is idle."""
-
-    def __init__(self, hub, url):
-        self.hub = hub
-        self.url = url
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self._run, name="live-preview", daemon=True)
-
-    def start(self):
-        if self.url:
-            self.thread.start()
-
-    def _run(self):
-        import requests
-        while not self.stop.is_set():
-            try:
-                with requests.get(self.url, stream=True, timeout=(3, 10)) as resp:
-                    if resp.status_code != 200:
-                        time.sleep(2)
-                        continue
-                    buf = b""
-                    for chunk in resp.iter_content(8192):
-                        if self.stop.is_set():
-                            return
-                        buf += chunk
-                        while True:
-                            start = buf.find(b"\xff\xd8")
-                            if start < 0:
-                                buf = buf[-1:]
-                                break
-                            end = buf.find(b"\xff\xd9", start + 2)
-                            if end < 0:
-                                buf = buf[start:]
-                                break
-                            jpeg = buf[start:end + 2]
-                            buf = buf[end + 2:]
-                            if not self.hub.get_control().get("active"):
-                                self.hub.publish(jpeg, {"state": "live", "fps": 0,
-                                                        "tracks": 0, "target": None})
-            except Exception:
-                time.sleep(1)
-
 def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera_stop_url=None, stream_url=None):
     class Handler(server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -306,11 +263,12 @@ class PreviewServer:
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.url = f"http://{host}:{port}/"
-        self.live = LivePreview(self.hub, stream_url)
+        # stream_url is accepted for compatibility: the idle page polls stills,
+        # so keeping a constant MJPEG proxy here only doubled camera traffic and
+        # overwrote the tracking status with a tof-less "live" payload.
 
     def start(self):
         self.thread.start()
-        self.live.start()
         return self
 
     def publish_jpeg(self, jpeg, status=None):
