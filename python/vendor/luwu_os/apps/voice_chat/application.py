@@ -602,9 +602,45 @@ class Application:
             self._wake_buffer = None
             self._wake_buffer_full = False
 
+    async def prepare_for_notify(self) -> bool:
+        """把设备从不适合播报的状态拉回 idle；正在出声时不打断。"""
+        if self._closing:
+            return False
+        if self.state == DeviceState.IDLE:
+            return True
+        try:
+            if self.audio is not None and not self.audio.is_playback_idle():
+                return False
+            if self.state == DeviceState.LISTENING:
+                await self.stop_chat()
+            else:
+                self._back_to_idle()
+        except Exception as exc:
+            print(f"[app] prepare_notify failed: {exc}", flush=True)
+            return False
+        return self.state == DeviceState.IDLE
+
+
+    async def _speaking_guard(self):
+        """播报结束后若状态卡在 speaking，超过 10 秒自动回待机。"""
+        idle_since = None
+        for _ in range(60):
+            await asyncio.sleep(1)
+            if self.state != DeviceState.SPEAKING:
+                return
+            playing = self.audio is not None and not self.audio.is_playback_idle()
+            if playing:
+                idle_since = None
+                continue
+            idle_since = idle_since or time.monotonic()
+            if time.monotonic() - idle_since >= 10:
+                print("[app] speaking 状态卡死，自动回待机", flush=True)
+                self._back_to_idle()
+                return
+
     async def notify(self, text: str) -> bool:
         """主动播报：打开会话并让服务端直接 TTS（不经过 LLM/ASR）。"""
-        if self._closing or self.state != DeviceState.IDLE:
+        if not await self.prepare_for_notify():
             return False
         await self.start_chat(wake_word=f"[device_call] {text}")
         return True
@@ -698,6 +734,7 @@ class Application:
             self._listen_timeout_task = self._spawn(self._listen_timeout())
         elif state == DeviceState.SPEAKING:
             self._discard_wake_audio()
+            self._speaking_guard_task = self._spawn(self._speaking_guard())
             if self.audio.aec_enabled:
                 # 端侧 AEC: 输入流保持打开供唤醒检测（可喊唤醒词打断），
                 # 但播报期间不再上送音频：服务端 ASR 会把 TTS 回声识别成

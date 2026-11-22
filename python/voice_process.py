@@ -339,8 +339,6 @@ class Runtime:
                 app = self.app
                 if not device or app is None:
                     continue
-                if str(getattr(app, 'state', '')).lower() not in ('idle', 'devicestate.idle'):
-                    continue
                 base = str((self.config.get() or {}).get('reminder_url')
                            or 'http://192.168.50.189:8003').rstrip('/')
                 with urllib.request.urlopen(
