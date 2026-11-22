@@ -356,7 +356,7 @@ class LivePreview:
             try:
                 with requests.get(self.url, stream=True, timeout=(3, 10)) as resp:
                     if resp.status_code != 200:
-                        time.sleep(1)
+                        time.sleep(2)
                         continue
                     buf = b""
                     for chunk in resp.iter_content(8192):

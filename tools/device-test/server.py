@@ -191,11 +191,17 @@ class Bench:
                 proc.kill()
                 proc.wait(timeout=2)
 
-    def camera_start(self, fps=30):
+    def camera_start(self, fps=30, width=640, height=480):
         with self.lock:
             self.last_view = time.monotonic()
             if self.camera and self.camera.poll() is None:
-                return
+                mode = getattr(self, 'camera_mode', None)
+                if mode == (int(width), int(height), int(fps)):
+                    return
+                # 模式不一致（低速预热 vs 跟踪）→ 重启到请求的模式
+                self.camera_stop()
+                self.auto_warm = True
+            self.camera_mode = (int(width), int(height), int(fps))
             device = self.camera_path()
             if not device:
                 raise ValueError('No USB camera found. Check the USB connection and Host mode.')
@@ -208,7 +214,7 @@ class Bench:
             log = tempfile.TemporaryFile()
             try:
                 proc = subprocess.Popen(['v4l2-ctl', '-d', device,
-                    '--set-fmt-video=width=640,height=480,pixelformat=MJPG',
+                    f'--set-fmt-video=width={int(width)},height={int(height)},pixelformat=MJPG',
                     f'--set-parm={int(fps)}', '--stream-mmap=4', '--stream-to=-'],
                     stdout=subprocess.PIPE, stderr=log, bufsize=0)
             except Exception:
@@ -221,7 +227,7 @@ class Bench:
     def camera_warm_start(self):
         """Keep a low-rate stream open so a frame is always ready."""
         self.auto_warm = True
-        self.camera_start(fps=10)
+        self.camera_start(fps=5, width=640, height=480)
 
     def read_camera(self, proc, log):
         buf = bytearray()
