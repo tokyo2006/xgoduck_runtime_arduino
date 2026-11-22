@@ -45,6 +45,187 @@ class FrameHub:
             return self._seq, self._jpeg, self._status
 
 
+PAGE_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小鸭 · 视觉跟随</title>
+<style>
+ :root{color-scheme:dark;--bg:#080f14;--card:#101a22;--line:#1d2c38;--text:#e6edf3;--muted:#8b98a5;--accent:#3fb950;--warn:#d29922;--danger:#f85149}
+ *{box-sizing:border-box}
+ body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+ header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--line)}
+ header h1{font-size:17px;margin:0;letter-spacing:.5px}
+ header .sub{color:var(--muted);font-size:12px}
+ .pill{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--muted)}
+ .pill.ok{color:var(--accent);border-color:rgba(63,185,80,.4)}
+ .pill.bad{color:var(--danger);border-color:rgba(248,81,73,.4)}
+ main{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:14px;padding:14px 20px 30px;max-width:1280px;margin:0 auto}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+ .card h2{font-size:13px;margin:0;padding:10px 12px;border-bottom:1px solid var(--line);color:var(--muted);font-weight:600;letter-spacing:.4px}
+ .stream-wrap{position:relative;background:#000;min-height:240px}
+ .stream-wrap img{display:block;width:100%;height:auto}
+ .hud{position:absolute;left:10px;top:10px;display:flex;gap:8px;flex-wrap:wrap}
+ .hud .tag{background:rgba(0,0,0,.55);border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:12px}
+ .hud .tag b{color:var(--accent);font-weight:600}
+ .side{display:flex;flex-direction:column;gap:14px}
+ .body{padding:12px}
+ .big{font:600 34px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace}
+ .big small{font-size:13px;color:var(--muted);font-weight:400;margin-left:6px}
+ .meta{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:6px}
+ .meta b{color:var(--text);font-weight:600}
+ canvas{display:block;width:100%;height:auto;image-rendering:pixelated;border-radius:6px;background:#0b1319}
+ .legend{display:flex;gap:10px;color:var(--muted);font-size:11px;margin-top:6px;align-items:center}
+ .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+ .bar{height:8px;background:#0b1319;border-radius:4px;overflow:hidden;margin:6px 0 2px}
+ .bar span{display:block;height:100%;background:linear-gradient(90deg,#2f81f7,#3fb950);width:50%;transition:width .15s}
+ .row{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+ .row b{color:var(--text)}
+ .controls{display:flex;gap:8px;flex-wrap:wrap}
+ button{border:1px solid #2f81f7;background:#1f6feb;color:#fff;border-radius:7px;padding:8px 12px;font-size:13px;cursor:pointer}
+ button.ghost{background:transparent;color:#58a6ff}
+ button.danger{background:transparent;border-color:var(--danger);color:#ff7b72}
+ button:disabled{opacity:.5;cursor:default}
+ #msg{color:var(--muted);font-size:12px;margin-top:8px;min-height:18px}
+ @media(max-width:820px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>DUCK VISION</h1>
+  <span class="sub">YOLOv8n · IoU 跟踪 · 伺服控制律</span>
+  <span id="state" class="pill">连接中…</span>
+  <span id="fps" class="pill">-- fps</span>
+</header>
+<main>
+  <section class="card">
+    <h2>实时画面</h2>
+    <div class="stream-wrap">
+      <img id="stream" src="/stream.mjpg" alt="camera">
+      <div class="hud">
+        <span class="tag">目标 <b id="target">--</b></span>
+        <span class="tag">轨迹 <b id="tracks">0</b></span>
+        <span class="tag">死区 <b id="deadzone">±0.08</b></span>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="card">
+      <h2>前方距离</h2>
+      <div class="body">
+        <div class="big"><span id="tofCenter">--</span><small>mm</small></div>
+        <div class="meta">
+          <span>最近 <b id="tofMin">--</b></span>
+          <span>最远 <b id="tofMax">--</b></span>
+          <span>有效格 <b id="tofValid">--</b>/64</span>
+          <span>帧龄 <b id="tofAge">--</b>ms</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>ToF 8×8 阵列</h2>
+      <div class="body">
+        <canvas id="heat" width="256" height="256"></canvas>
+        <div class="legend">
+          <span><i style="background:#f85149"></i>近</span>
+          <span><i style="background:#d29922"></i>中</span>
+          <span><i style="background:#3fb950"></i>远</span>
+          <span><i style="background:#1b2733"></i>无效</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>控制输出</h2>
+      <div class="body">
+        <div class="row"><span>前进</span><b id="forwardVal">0.00</b></div>
+        <div class="bar"><span id="forwardBar"></span></div>
+        <div class="row"><span>转向</span><b id="yawVal">0.00</b></div>
+        <div class="bar"><span id="yawBar"></span></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>跟随控制</h2>
+      <div class="body">
+        <div class="controls">
+          <button id="startPerson">跟随人</button>
+          <button id="startBall" class="ghost">跟随球</button>
+          <button id="stop" class="danger">停止</button>
+        </div>
+        <div id="msg"></div>
+      </div>
+    </section>
+  </aside>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const PALETTE = [[400,'#f85149'],[800,'#d29922'],[1500,'#e3b341'],[2500,'#3fb950'],[99999,'#2f81f7']];
+function color(mm){
+  if(mm === null || mm === undefined || mm <= 0) return '#1b2733';
+  for(const [limit,c] of PALETTE){ if(mm < limit) return c; }
+  return '#2f81f7';
+}
+function drawHeat(grid){
+  const c = $('heat'), ctx = c.getContext('2d');
+  ctx.clearRect(0,0,c.width,c.height);
+  const cell = c.width / 8, gap = 2;
+  for(let r=0;r<8;r++) for(let col=0;col<8;col++){
+    const v = grid && grid[r] ? grid[r][col] : null;
+    ctx.fillStyle = color(v);
+    ctx.fillRect(col*cell+gap/2, r*cell+gap/2, cell-gap, cell-gap);
+  }
+}
+async function poll(){
+  try{
+    const r = await fetch('/status.json', {cache:'no-store'});
+    const d = await r.json();
+    const st = (d.state || 'unknown');
+    $('state').textContent = st === 'tracking' ? 'TRACKING' : st.toUpperCase();
+    $('state').className = 'pill ' + (st === 'tracking' ? 'ok' : '');
+    $('fps').textContent = (d.fps ?? 0) + ' fps';
+    $('target').textContent = d.target === null || d.target === undefined ? '--' : ('#' + d.target);
+    $('tracks').textContent = d.tracks ?? 0;
+    const fwd = Number(d.forward ?? 0), yaw = Number(d.yaw ?? 0);
+    $('forwardVal').textContent = fwd.toFixed(2);
+    $('yawVal').textContent = yaw.toFixed(2);
+    $('forwardBar').style.width = Math.min(100, Math.abs(fwd)*100) + '%';
+    $('yawBar').style.width = Math.min(100, Math.abs(yaw)*100) + '%';
+    const tof = d.tof;
+    const center = tof ? tof.center_mm : d.tof_mm;
+    $('tofCenter').textContent = center === null || center === undefined ? '--' : Math.round(center);
+    $('tofMin').textContent = tof && tof.min_mm != null ? Math.round(tof.min_mm) : '--';
+    $('tofMax').textContent = tof && tof.max_mm != null ? Math.round(tof.max_mm) : '--';
+    $('tofValid').textContent = tof && tof.valid_zones != null ? tof.valid_zones : '--';
+    $('tofAge').textContent = tof && tof.age_ms != null ? Math.round(tof.age_ms) : '--';
+    drawHeat(tof ? tof.grid_mm : null);
+    const ctl = d.control || {};
+    $('startPerson').disabled = !!ctl.active && ctl.target === 'person';
+    $('startBall').disabled = !!ctl.active && ctl.target === 'ball';
+    $('stop').disabled = !ctl.active;
+  }catch(e){ $('state').textContent = 'OFFLINE'; $('state').className = 'pill bad'; }
+}
+async function control(action, target){
+  $('msg').textContent = action === 'stop' ? '正在停止…' : '正在启动跟随…';
+  try{
+    const r = await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action, target})});
+    const d = await r.json();
+    $('msg').textContent = d.active ? ('跟随中：' + (d.target || '默认目标')) : '已停止';
+  }catch(e){ $('msg').textContent = '控制失败：' + e.message; }
+}
+$('startPerson').onclick = () => control('start','person');
+$('startBall').onclick = () => control('start','ball');
+$('stop').onclick = () => control('stop');
+setInterval(poll, 500); poll();
+</script>
+</body>
+</html>
+"""
+
 def _make_handler(hub):
     class Handler(server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -91,18 +272,7 @@ def _make_handler(hub):
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
-                body = (
-                    "<!doctype html><meta charset=utf-8>"
-                    "<title>Duck tracking</title>"
-                    "<body style='margin:0;background:#111;color:#ddd;font-family:monospace'>"
-                    "<img src='/stream.mjpg' style='width:100%;max-width:960px;display:block'>"
-                    "<div id=s style='padding:6px 10px'>connecting…</div>"
-                    "<script>"
-                    "setInterval(async()=>{try{const r=await fetch('/status.json');"
-                    "document.getElementById('s').textContent=JSON.stringify(await r.json())}"
-                    "catch(e){}},1000);"
-                    "</script></body>"
-                ).encode()
+                body = PAGE_HTML.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))

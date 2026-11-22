@@ -104,7 +104,7 @@ def main(argv=None):
 
     every = max(1, int(tracking["detect_every"]))
     period = 1.0 / float(tracking["target_fps"])
-    last_tof, tof_mm = 0.0, None
+    last_tof, tof_mm, tof_snapshot = 0.0, None, None
     frame_no = 0
     last_cmd = None
     writer = None
@@ -167,7 +167,15 @@ def main(argv=None):
 
             now = time.monotonic()
             if now - last_tof > 0.5:
-                tof_mm, last_tof = tof.read_mm(), now
+                last_tof = now
+                tof_snapshot = tof.read()
+                tof_mm = None
+                if tof_snapshot:
+                    for key in ("center_mm", "min_mm"):
+                        value = tof_snapshot.get(key)
+                        if isinstance(value, (int, float)) and value > 0:
+                            tof_mm = float(value)
+                            break
 
             track = pick_target(tracks, class_id)
             h, w = frame.shape[:2]
@@ -198,6 +206,14 @@ def main(argv=None):
                             "forward": round(cmd.forward, 3),
                             "yaw": round(cmd.yaw, 3),
                             "tof_mm": tof_mm,
+                            "tof": None if not tof_snapshot else {
+                                "center_mm": tof_snapshot.get("center_mm"),
+                                "min_mm": tof_snapshot.get("min_mm"),
+                                "max_mm": tof_snapshot.get("max_mm"),
+                                "valid_zones": tof_snapshot.get("valid_zones"),
+                                "age_ms": tof_snapshot.get("age_ms"),
+                                "grid_mm": tof_snapshot.get("grid_mm"),
+                            },
                         })
                 if writer is None and args.record:
                     fourcc = cv2.VideoWriter_fourcc(*"mp4v")

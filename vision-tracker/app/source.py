@@ -247,7 +247,8 @@ class TofReader:
         self.timeout = timeout
         self.max_age_ms = max_age_ms
 
-    def read_mm(self):
+    def read(self):
+        """Return the full fresh ToF snapshot (grid_mm included), or None."""
         try:
             data = requests.get(self.url, timeout=self.timeout).json()
         except Exception:
@@ -258,6 +259,12 @@ class TofReader:
             return None
         age = data.get("age_ms")
         if isinstance(age, (int, float)) and age > self.max_age_ms:
+            return None
+        return data
+
+    def read_mm(self):
+        data = self.read()
+        if not data:
             return None
         for key in ("center_mm", "min_mm"):
             value = data.get(key)
