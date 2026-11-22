@@ -16,7 +16,8 @@ faces:
   det_model: models/face_detection_yunet_2023mar.onnx
   rec_model: models/face_recognition_sface_2021dec.onnx
   db_path: data/faces.db
-  threshold: 0.40        # SFace 余弦，官方参考 0.363
+  threshold: 0.45        # SFace 余弦，官方参考 0.363
+  margin: 0.06           # 最佳与第二名的最小差值，避免两人相近时误判
 
 tracking:
   target: person          # person | ball  (COCO class names)

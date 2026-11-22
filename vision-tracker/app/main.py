@@ -127,7 +127,8 @@ def main(argv=None):
                 det_path=fcfg.get("det_model", "models/face_detection_yunet_2023mar.onnx"),
                 rec_path=fcfg.get("rec_model", "models/face_recognition_sface_2021dec.onnx"),
                 db_path=fcfg.get("db_path", "data/faces.db"),
-                threshold=float(fcfg.get("threshold", 0.40)),
+                threshold=float(fcfg.get("threshold", 0.45)),
+                margin=float(fcfg.get("margin", 0.06)),
             )
             print(f"[faces] engine available={faces.available}", flush=True)
         preview = PreviewServer(

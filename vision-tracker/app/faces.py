@@ -13,7 +13,8 @@ import numpy as np
 
 DEFAULT_DET = "models/face_detection_yunet_2023mar.onnx"
 DEFAULT_REC = "models/face_recognition_sface_2021dec.onnx"
-DEFAULT_THRESHOLD = 0.40  # SFace cosine; OpenCV reference threshold is 0.363
+DEFAULT_THRESHOLD = 0.45  # SFace cosine; require a margin over the runner-up
+DEFAULT_MARGIN = 0.06
 
 
 class FaceEngine:
@@ -115,31 +116,37 @@ class FaceStore:
             self._conn.commit()
             return cur.rowcount
 
-    def identify(self, embedding, threshold=DEFAULT_THRESHOLD):
+    def identify(self, embedding, threshold=DEFAULT_THRESHOLD, margin=DEFAULT_MARGIN):
         if self._conn is None or embedding is None:
             return None
         query = np.asarray(embedding, dtype=np.float32)
         with self._lock:
             rows = self._conn.execute("SELECT name, embedding FROM faces").fetchall()
-        best_name, best_score = None, 0.0
+        per_name = {}
         for row in rows:
             vec = np.frombuffer(row["embedding"], dtype=np.float32)
             if vec.size != query.size:
                 continue
-            score = float(np.dot(query, vec))
-            if score > best_score:
-                best_name, best_score = row["name"], score
-        if best_name and best_score >= threshold:
-            return {"name": best_name, "score": round(best_score, 3)}
-        return None
+            per_name[row["name"]] = max(per_name.get(row["name"], 0.0), float(np.dot(query, vec)))
+        ranked = sorted(per_name.items(), key=lambda item: item[1], reverse=True)
+        if not ranked:
+            return None
+        best_name, best_score = ranked[0]
+        second = ranked[1][1] if len(ranked) > 1 else 0.0
+        if best_score >= threshold and (best_score - second) >= margin:
+            return {"name": best_name, "score": round(best_score, 3),
+                    "second": round(second, 3)}
+        return {"name": None, "score": round(best_score, 3), "second": round(second, 3)}
 
 
 class FaceService:
     def __init__(self, det_path=DEFAULT_DET, rec_path=DEFAULT_REC,
-                 db_path="data/faces.db", threshold=DEFAULT_THRESHOLD):
+                 db_path="data/faces.db", threshold=DEFAULT_THRESHOLD,
+                 margin=DEFAULT_MARGIN):
         self.engine = FaceEngine(det_path, rec_path)
         self.store = FaceStore(db_path)
         self.threshold = threshold
+        self.margin = margin
 
     @property
     def available(self):
@@ -156,9 +163,11 @@ class FaceService:
         vec = self.engine.embed(jpeg)
         if vec is None:
             return {"name": None, "score": 0.0, "reason": "no_face"}
-        hit = self.store.identify(vec, self.threshold)
-        if hit is None:
-            return {"name": None, "score": 0.0}
+        hit = self.store.identify(vec, self.threshold, self.margin) or {
+            "name": None, "score": 0.0
+        }
+        print(f"[faces] identify name={hit.get('name')} score={hit.get('score')} "
+              f"second={hit.get('second')}", flush=True)
         return hit
 
     def _samples(self, name):
