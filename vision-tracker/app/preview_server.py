@@ -103,6 +103,7 @@ PAGE_HTML = r"""<!doctype html>
     <h2>实时画面</h2>
     <div class="stream-wrap">
       <img id="stream" src="/snapshot.jpg" alt="camera" onerror="this.src='/snapshot.jpg?t='+Date.now()">
+      <div id="shotTime" style="position:absolute;right:10px;bottom:10px;color:#8b98a5;font-size:11px"></div>
       <div class="hud">
         <span class="tag">目标 <b id="target">--</b></span>
         <span class="tag">轨迹 <b id="tracks">0</b></span>
@@ -207,25 +208,20 @@ function syncStream(tracking){
     streamMode = 'snapshot';
   }
 }
-let snapshotBusy = false;
-async function refreshSnapshot(){
-  if(snapshotBusy || streamMode !== 'snapshot') return;
-  snapshotBusy = true;
-  try{
-    const r = await fetch('/snapshot.jpg?t=' + Date.now(), {cache:'no-store'});
-    if(r.ok){
-      const blob = await r.blob();
-      const img = $('stream');
-      const old = img.dataset.url;
-      img.src = URL.createObjectURL(blob);
-      img.dataset.url = img.src;
-      if(old) URL.revokeObjectURL(old);
-    }
-  }catch(e){}
-  snapshotBusy = false;
-  setTimeout(refreshSnapshot, 300);
+const streamImg = $('stream');
+function tickSnapshot(){
+  if(streamMode !== 'snapshot') return;
+  streamImg.src = '/snapshot.jpg?t=' + Date.now();
 }
-setTimeout(refreshSnapshot, 50);
+streamImg.onload = () => {
+  const badge = $('shotTime');
+  if(badge) badge.textContent = '画面更新 ' + new Date().toLocaleTimeString();
+  if(streamMode === 'snapshot') setTimeout(tickSnapshot, 400);
+};
+streamImg.onerror = () => {
+  if(streamMode === 'snapshot') setTimeout(tickSnapshot, 1200);
+};
+setTimeout(tickSnapshot, 100);
 
 async function poll(){
   try{
@@ -449,6 +445,7 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(body)
                 return
