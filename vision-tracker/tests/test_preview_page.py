@@ -29,3 +29,10 @@ def test_tof_reader_returns_grid(monkeypatch):
     data = r.read()
     assert data and data["valid_zones"] == 40
     assert r.read_mm() == 520.0
+
+
+def test_page_has_face_section():
+    html = preview_server.PAGE_HTML
+    assert "人脸识别" in html
+    assert "/faces/enroll" in html
+    assert "/faces/list" in html

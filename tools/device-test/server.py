@@ -77,6 +77,7 @@ class Bench:
         self.frame_ready = threading.Condition(self.lock)
         self.frame_times = deque(maxlen=90)
         self.camera = None
+        self.auto_warm = False
         self.jpeg = None
         self.frames = 0
         self.last_frame = 0
@@ -190,7 +191,7 @@ class Bench:
                 proc.kill()
                 proc.wait(timeout=2)
 
-    def camera_start(self):
+    def camera_start(self, fps=30):
         with self.lock:
             self.last_view = time.monotonic()
             if self.camera and self.camera.poll() is None:
@@ -208,13 +209,19 @@ class Bench:
             try:
                 proc = subprocess.Popen(['v4l2-ctl', '-d', device,
                     '--set-fmt-video=width=640,height=480,pixelformat=MJPG',
-                    '--set-parm=30', '--stream-mmap=4', '--stream-to=-'],
+                    f'--set-parm={int(fps)}', '--stream-mmap=4', '--stream-to=-'],
                     stdout=subprocess.PIPE, stderr=log, bufsize=0)
             except Exception:
                 log.close()
                 raise
             self.camera = proc
             threading.Thread(target=self.read_camera, args=(proc, log), daemon=True).start()
+
+
+    def camera_warm_start(self):
+        """Keep a low-rate stream open so a frame is always ready."""
+        self.auto_warm = True
+        self.camera_start(fps=10)
 
     def read_camera(self, proc, log):
         buf = bytearray()
@@ -267,6 +274,7 @@ class Bench:
 
     def camera_stop(self):
         with self.lock:
+            self.auto_warm = False
             proc, self.camera = self.camera, None
             self.jpeg = None
             self.frame_ready.notify_all()
@@ -436,6 +444,15 @@ class Bench:
     def watchdog(self):
         while not self.closed:
             time.sleep(1)
+            with self.lock:
+                warm = self.auto_warm
+                dead = self.camera is None or (self.camera and self.camera.poll() is not None)
+            if warm and dead:
+                try:
+                    self.camera_start(fps=10)
+                except Exception:
+                    pass
+                continue
             with self.lock:
                 stale = self.camera and (time.monotonic() - self.last_view > 20 or time.monotonic() - self.last_frame > 10)
                 if stale and time.monotonic() - self.last_frame > 10:

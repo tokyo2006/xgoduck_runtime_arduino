@@ -119,7 +119,20 @@ def main(argv=None):
     preview = None
     if args.serve:
         from .preview_server import PreviewServer
-        preview = PreviewServer(port=args.port).start()
+        faces = None
+        fcfg = cfg.get("faces", {}) or {}
+        if fcfg.get("enabled", True):
+            from .faces import FaceService
+            faces = FaceService(
+                det_path=fcfg.get("det_model", "models/face_detection_yunet_2023mar.onnx"),
+                rec_path=fcfg.get("rec_model", "models/face_recognition_sface_2021dec.onnx"),
+                db_path=fcfg.get("db_path", "data/faces.db"),
+                threshold=float(fcfg.get("threshold", 0.40)),
+            )
+            print(f"[faces] engine available={faces.available}", flush=True)
+        preview = PreviewServer(
+            port=args.port, faces=faces, frame_url=cfg["board"]["frame_url"]
+        ).start()
         print(f"[track] preview: http://<this-host>:{args.port}/", flush=True)
     try:
         while running:

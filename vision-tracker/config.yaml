@@ -11,6 +11,13 @@ board:
   tof_url: "http://192.168.50.116:9527/api/tof/status"
   light_url: "http://192.168.50.116:9527/api/media/camera/light"
 
+faces:
+  enabled: true
+  det_model: models/face_detection_yunet_2023mar.onnx
+  rec_model: models/face_recognition_sface_2021dec.onnx
+  db_path: data/faces.db
+  threshold: 0.40        # SFace 余弦，官方参考 0.363
+
 tracking:
   target: person          # person | ball  (COCO class names)
   detect_every: 3         # run the detector every N frames; tracker fills the gaps

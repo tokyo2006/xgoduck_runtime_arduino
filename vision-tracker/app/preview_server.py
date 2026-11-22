@@ -149,6 +149,20 @@ PAGE_HTML = r"""<!doctype html>
     </section>
 
     <section class="card">
+      <h2>人脸识别</h2>
+      <div class="body">
+        <div class="controls">
+          <input id="faceName" placeholder="称呼，例如爸爸"
+                 style="flex:1;min-width:120px;background:#0b1319;border:1px solid #1d2c38;color:#e6edf3;border-radius:7px;padding:8px 10px">
+          <button id="faceEnroll">登记当前画面</button>
+          <button id="faceTest" class="ghost">测试识别</button>
+        </div>
+        <div id="faceResult" class="muted" style="margin-top:8px"></div>
+        <div id="faceList" style="margin-top:8px"></div>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>跟随控制</h2>
       <div class="body">
         <div class="controls">
@@ -220,20 +234,106 @@ async function control(action, target){
 $('startPerson').onclick = () => control('start','person');
 $('startBall').onclick = () => control('start','ball');
 $('stop').onclick = () => control('stop');
+async function grabFrame(){
+  const img = $('stream');
+  if(!img.naturalWidth) throw new Error('画面还没准备好，先点「跟随人」或等摄像头上线');
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext('2d').drawImage(img, 0, 0);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+}
+async function refreshFaces(){
+  try{
+    const d = await (await fetch('/faces/list', {cache:'no-store'})).json();
+    const box = $('faceList');
+    if(!d.people.length){ box.innerHTML = '<div class="muted">还没有登记人脸</div>'; return; }
+    box.innerHTML = d.people.map(p =>
+      `<div class="row"><span>${p.name} <span class="pill">${p.samples} 张</span></span>
+       <button class="ghost" data-face="${encodeURIComponent(p.name)}">删除</button></div>`).join('');
+    box.querySelectorAll('[data-face]').forEach(b => b.onclick = async () => {
+      await fetch('/faces/' + b.dataset.face, {method:'DELETE'});
+      refreshFaces();
+    });
+  }catch(e){}
+}
+async function postFace(path, blob){
+  return await (await fetch(path, {method:'POST', headers:{'Content-Type':'image/jpeg'}, body:blob})).json();
+}
+$('faceEnroll').onclick = async () => {
+  const name = $('faceName').value.trim();
+  if(!name){ $('faceResult').textContent = '先填称呼'; return; }
+  try{
+    const blob = await grabFrame();
+    const d = await postFace('/faces/enroll?name=' + encodeURIComponent(name), blob);
+    $('faceResult').textContent = d.error ? ('失败：' + d.error) : `已登记 ${d.name}（共 ${d.samples} 张）`;
+    refreshFaces();
+  }catch(e){ $('faceResult').textContent = '失败：' + e.message; }
+};
+$('faceTest').onclick = async () => {
+  try{
+    const blob = await grabFrame();
+    const d = await postFace('/faces/identify', blob);
+    $('faceResult').textContent = d.name ? `识别为 ${d.name}（${d.score}）` : '没有识别出已登记的人';
+  }catch(e){ $('faceResult').textContent = '失败：' + e.message; }
+};
+refreshFaces();
 setInterval(poll, 500); poll();
 </script>
 </body>
 </html>
 """
 
-def _make_handler(hub):
+def _make_handler(hub, faces=None, frame_url=None):
     class Handler(server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, *_args):
             pass
 
+        def _read_body(self, limit=2_000_000):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > limit:
+                raise ValueError("invalid body size")
+            return self.rfile.read(length)
+
+        def _json(self, payload, status=200):
+            body = json.dumps(payload, default=float).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_DELETE(self):
+            from urllib.parse import unquote
+            if not self.path.startswith("/faces/") or faces is None:
+                self.send_error(404)
+                return
+            name = unquote(self.path[len("/faces/"):])
+            self._json({"deleted": faces.store.delete(name)})
+
         def do_POST(self):
+            from urllib.parse import parse_qs, urlsplit
+            parts = urlsplit(self.path)
+            if parts.path in ("/faces/enroll", "/faces/identify"):
+                if faces is None or not faces.available:
+                    self._json({"error": "face engine unavailable"}, 503)
+                    return
+                try:
+                    data = self._read_body()
+                except Exception as exc:
+                    self._json({"error": str(exc)}, 400)
+                    return
+                if parts.path == "/faces/enroll":
+                    name = (parse_qs(parts.query).get("name") or [""])[0]
+                    result = faces.enroll(name, data)
+                    if result is None:
+                        self._json({"error": "no usable face in image"}, 400)
+                    else:
+                        self._json(result)
+                else:
+                    self._json(faces.identify(data))
+                return
             if self.path != "/control":
                 self.send_error(404)
                 return
@@ -280,6 +380,29 @@ def _make_handler(hub):
                 self.wfile.write(body)
                 return
 
+            if self.path == "/faces/available":
+                self._json({"available": bool(faces and faces.available)})
+                return
+            if self.path == "/faces/list":
+                self._json({"people": faces.store.list_people() if faces else []})
+                return
+            if self.path.startswith("/faces/identify") and faces is not None:
+                from urllib.parse import parse_qs, urlsplit
+                query = parse_qs(urlsplit(self.path).query)
+                if (query.get("capture") or ["0"])[0] not in ("1", "true"):
+                    self._json({"error": "use POST with an image or ?capture=1"}, 400)
+                    return
+                if not frame_url:
+                    self._json({"error": "no frame url configured"}, 503)
+                    return
+                import requests as _requests
+                try:
+                    resp = _requests.get(frame_url, timeout=4)
+                    resp.raise_for_status()
+                    self._json(faces.identify(resp.content))
+                except Exception as exc:
+                    self._json({"error": str(exc)}, 502)
+                return
             if self.path == "/status.json":
                 _seq, _jpeg, status = hub.wait_frame(-1, timeout=0.1)
                 payload = dict(status or {})
@@ -328,9 +451,11 @@ def _make_handler(hub):
 
 
 class PreviewServer:
-    def __init__(self, host="0.0.0.0", port=8099):
+    def __init__(self, host="0.0.0.0", port=8099, faces=None, frame_url=None):
         self.hub = FrameHub()
-        self.httpd = server.ThreadingHTTPServer((host, port), _make_handler(self.hub))
+        self.httpd = server.ThreadingHTTPServer(
+            (host, port), _make_handler(self.hub, faces=faces, frame_url=frame_url)
+        )
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.url = f"http://{host}:{port}/"

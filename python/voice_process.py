@@ -372,6 +372,11 @@ class Runtime:
         from voice_media import AudioGate, MediaBench, start_media
         self.gate = AudioGate(self)
         self.bench = MediaBench(self.config, self.volume, self.gate)
+        try:
+            if (self.config.get() or {}).get('camera_warm_enabled', True):
+                threading.Thread(target=self.bench.camera_warm_start, daemon=True).start()
+        except Exception as exc:
+            print('[camera] warm start failed:', exc, flush=True)
         media, media_thread = start_media(self.bench, int(os.environ.get('DUCK_MEDIA_PORT', 9528)))
         threading.Thread(target=self._reminder_loop, daemon=True).start()
         ipc = JsonServer(int(os.environ.get('DUCK_VOICE_PORT', 9530)), self.token, self.dispatch)
