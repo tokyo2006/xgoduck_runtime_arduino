@@ -41,3 +41,4 @@ def test_pages_are_split():
     assert "/faces/enroll" in faces and "/faces/list" in faces
     assert 'id="startPerson"' not in faces
     assert 'href="/"' in faces
+

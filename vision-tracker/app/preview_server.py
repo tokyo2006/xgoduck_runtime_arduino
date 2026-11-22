@@ -150,8 +150,11 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
             self.wfile.write(body)
 
         def do_GET(self):
+            # Browsers append cache-busters (?t=...) to the still and stream
+            # URLs. Match on the path only, or every image request 404s.
+            path = self.path.split("?", 1)[0]
             page = {"/": PAGE_HTML, "/index.html": PAGE_HTML,
-                    "/faces": PAGE_FACES_HTML, "/faces/": PAGE_FACES_HTML}.get(self.path)
+                    "/faces": PAGE_FACES_HTML, "/faces/": PAGE_FACES_HTML}.get(path)
             if page is not None:
                 body = page.encode()
                 self.send_response(200)
@@ -162,7 +165,7 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
                 self.wfile.write(body)
                 return
 
-            if self.path == "/snapshot.jpg":
+            if path == "/snapshot.jpg":
                 if not frame_url:
                     self._json({"error": "no frame url configured"}, 503)
                     return
@@ -180,13 +183,13 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
                 except Exception as exc:
                     self._json({"error": str(exc)}, 502)
                 return
-            if self.path == "/faces/available":
+            if path == "/faces/available":
                 self._json({"available": bool(faces and faces.available)})
                 return
-            if self.path == "/faces/list":
+            if path == "/faces/list":
                 self._json({"people": faces.store.list_people() if faces else []})
                 return
-            if self.path.startswith("/faces/identify") and faces is not None:
+            if path.startswith("/faces/identify") and faces is not None:
                 from urllib.parse import parse_qs, urlsplit
                 query = parse_qs(urlsplit(self.path).query)
                 if (query.get("capture") or ["0"])[0] not in ("1", "true"):
@@ -203,7 +206,7 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
                 except Exception as exc:
                     self._json({"error": str(exc)}, 502)
                 return
-            if self.path == "/status.json":
+            if path == "/status.json":
                 _seq, _jpeg, status = hub.wait_frame(-1, timeout=0.1)
                 payload = dict(status or {})
                 payload["control"] = hub.get_control()
@@ -224,7 +227,7 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
                 self.wfile.write(body)
                 return
 
-            if self.path in ("/stream.mjpg", "/stream"):
+            if path in ("/stream.mjpg", "/stream"):
                 self.send_response(200)
                 self.send_header("Content-Type",
                                  f"multipart/x-mixed-replace; boundary={BOUNDARY}")
