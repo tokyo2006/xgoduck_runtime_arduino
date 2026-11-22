@@ -102,7 +102,7 @@ PAGE_HTML = r"""<!doctype html>
   <section class="card">
     <h2>实时画面</h2>
     <div class="stream-wrap">
-      <img id="stream" src="/snapshot.jpg" alt="camera" onerror="this.src='/snapshot.jpg?t='+Date.now()">
+      <img id="stream" src="/stream.mjpg" alt="camera">
       <div id="shotTime" style="position:absolute;right:10px;bottom:10px;color:#8b98a5;font-size:11px"></div>
       <div class="hud">
         <span class="tag">目标 <b id="target">--</b></span>
@@ -199,7 +199,7 @@ function drawHeat(grid){
     ctx.fillRect(col*cell+gap/2, r*cell+gap/2, cell-gap, cell-gap);
   }
 }
-let streamMode = 'snapshot';
+let streamMode = 'mjpeg';
 function syncStream(tracking){
   if(tracking && streamMode !== 'mjpeg'){
     streamMode = 'mjpeg';
@@ -208,21 +208,6 @@ function syncStream(tracking){
     streamMode = 'snapshot';
   }
 }
-const streamImg = $('stream');
-function tickSnapshot(){
-  if(streamMode !== 'snapshot') return;
-  streamImg.src = '/snapshot.jpg?t=' + Date.now();
-}
-streamImg.onload = () => {
-  const badge = $('shotTime');
-  if(badge) badge.textContent = '画面更新 ' + new Date().toLocaleTimeString();
-  if(streamMode === 'snapshot') setTimeout(tickSnapshot, 400);
-};
-streamImg.onerror = () => {
-  if(streamMode === 'snapshot') setTimeout(tickSnapshot, 1200);
-};
-setTimeout(tickSnapshot, 100);
-
 async function poll(){
   try{
     const r = await fetch('/status.json', {cache:'no-store'});
@@ -291,9 +276,16 @@ function addShot(blob){
   $('faceShots').prepend(img);
 }
 async function grabFrame(){
-  const r = await fetch('/snapshot.jpg?t=' + Date.now(), {cache:'no-store'});
-  if(!r.ok) throw new Error('摄像头还没准备好（板子需通电）');
-  return await r.blob();
+  const img = $('stream');
+  if(!img.naturalWidth){
+    const r = await fetch('/snapshot.jpg?t=' + Date.now(), {cache:'no-store'});
+    if(!r.ok) throw new Error('摄像头还没准备好（板子需通电）');
+    return await r.blob();
+  }
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext('2d').drawImage(img, 0, 0);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
 }
 async function refreshFaces(){
   try{
@@ -337,7 +329,50 @@ setInterval(poll, 500); poll();
 </html>
 """
 
-def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera_stop_url=None):
+class LivePreview:
+    """Proxy the board MJPEG stream into the hub while tracking is idle."""
+
+    def __init__(self, hub, url):
+        self.hub = hub
+        self.url = url
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="live-preview", daemon=True)
+
+    def start(self):
+        if self.url:
+            self.thread.start()
+
+    def _run(self):
+        import requests
+        while not self.stop.is_set():
+            try:
+                with requests.get(self.url, stream=True, timeout=(3, 10)) as resp:
+                    if resp.status_code != 200:
+                        time.sleep(1)
+                        continue
+                    buf = b""
+                    for chunk in resp.iter_content(8192):
+                        if self.stop.is_set():
+                            return
+                        buf += chunk
+                        while True:
+                            start = buf.find(b"\xff\xd8")
+                            if start < 0:
+                                buf = buf[-1:]
+                                break
+                            end = buf.find(b"\xff\xd9", start + 2)
+                            if end < 0:
+                                buf = buf[start:]
+                                break
+                            jpeg = buf[start:end + 2]
+                            buf = buf[end + 2:]
+                            if not self.hub.get_control().get("active"):
+                                self.hub.publish(jpeg, {"state": "live", "fps": 0,
+                                                        "tracks": 0, "target": None})
+            except Exception:
+                time.sleep(1)
+
+def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera_stop_url=None, stream_url=None):
     class Handler(server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -540,7 +575,7 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
 
 class PreviewServer:
     def __init__(self, host="0.0.0.0", port=8099, faces=None, frame_url=None,
-                 camera_start_url=None, camera_stop_url=None):
+                 camera_start_url=None, camera_stop_url=None, stream_url=None):
         self.hub = FrameHub()
         self.httpd = server.ThreadingHTTPServer(
             (host, port),
@@ -551,9 +586,11 @@ class PreviewServer:
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.url = f"http://{host}:{port}/"
+        self.live = LivePreview(self.hub, stream_url)
 
     def start(self):
         self.thread.start()
+        self.live.start()
         return self
 
     def publish_jpeg(self, jpeg, status=None):

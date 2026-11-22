@@ -136,6 +136,7 @@ def main(argv=None):
             frame_url=cfg["board"]["frame_url"],
             camera_start_url=cfg["board"].get("camera_start_url"),
             camera_stop_url=cfg["board"].get("camera_stop_url"),
+            stream_url=cfg["board"].get("stream_url"),
         ).start()
         print(f"[track] preview: http://<this-host>:{args.port}/", flush=True)
     try:
