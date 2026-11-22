@@ -184,7 +184,7 @@ class FaceService:
         distinct = sorted(set(names))
         if len(distinct) == 1:
             result = {"name": distinct[0], "score": best.get("score", 0.0),
-                      "second": best.get("second")}
+                      "second": best.get("second"), "scores": best.get("scores")}
         elif len(distinct) > 1:
             result = {"name": None, "ambiguous": distinct, "score": best.get("score", 0.0)}
         else:
