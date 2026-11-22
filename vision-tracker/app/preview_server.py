@@ -207,9 +207,25 @@ function syncStream(tracking){
     streamMode = 'snapshot';
   }
 }
-setInterval(() => {
-  if(streamMode === 'snapshot'){ $('stream').src = '/snapshot.jpg?t=' + Date.now(); }
-}, 600);
+let snapshotBusy = false;
+async function refreshSnapshot(){
+  if(snapshotBusy || streamMode !== 'snapshot') return;
+  snapshotBusy = true;
+  try{
+    const r = await fetch('/snapshot.jpg?t=' + Date.now(), {cache:'no-store'});
+    if(r.ok){
+      const blob = await r.blob();
+      const img = $('stream');
+      const old = img.dataset.url;
+      img.src = URL.createObjectURL(blob);
+      img.dataset.url = img.src;
+      if(old) URL.revokeObjectURL(old);
+    }
+  }catch(e){}
+  snapshotBusy = false;
+  setTimeout(refreshSnapshot, 300);
+}
+setTimeout(refreshSnapshot, 50);
 
 async function poll(){
   try{
@@ -255,15 +271,17 @@ $('startBall').onclick = () => control('start','ball');
 $('stop').onclick = () => control('stop');
 let faceCamOn = false;
 $('faceCam').onclick = async () => {
+  const path = faceCamOn ? '/faces/camera/stop' : '/faces/camera/start';
   try{
-    const d = await (await fetch('/faces/camera/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})).json();
+    const d = await (await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})).json();
     if(d.error) throw new Error(d.error);
-    faceCamOn = true;
-    $('faceCam').textContent = '摄像头已打开';
-    $('faceCam').disabled = true;
-    $('faceEnroll').disabled = false;
-    $('faceResult').textContent = '摄像头已打开，输入称呼后点「登记当前画面」';
-  }catch(e){ $('faceResult').textContent = '打开摄像头失败：' + e.message; }
+    faceCamOn = !faceCamOn;
+    $('faceCam').textContent = faceCamOn ? '关闭摄像头' : '打开摄像头';
+    $('faceEnroll').disabled = !faceCamOn;
+    $('faceResult').textContent = faceCamOn
+      ? '摄像头已打开，输入称呼后点「登记当前画面」'
+      : '摄像头已关闭';
+  }catch(e){ $('faceResult').textContent = '操作失败：' + e.message; }
 };
 $('faceNew').onclick = () => {
   $('faceName').value = '';
@@ -381,7 +399,10 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
                     self._json({"error": "camera url not configured"}, 503)
                     return
                 try:
-                    resp = _requests.post(url, json={}, headers={"X-Device-Test": "1"}, timeout=6)
+                    warm = self.path.endswith("start")
+                    resp = _requests.post(
+                        url, json={"warm": warm},
+                        headers={"X-Device-Test": "1"}, timeout=6)
                     self._json({"ok": resp.status_code == 200})
                 except Exception as exc:
                     self._json({"error": str(exc)}, 502)

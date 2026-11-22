@@ -620,8 +620,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(args, dict):
                     raise ValueError('Request parameters must be an object.')
                 if path == '/api/camera/start':
+                    if args.get('warm') is True:
+                        b.auto_warm = True
                     b.camera_start()
                 elif path == '/api/camera/stop':
+                    if args.get('warm') is False:
+                        b.auto_warm = False
                     b.camera_stop()
                 elif path == '/api/camera/light':
                     b.set_camera_light(args.get('enabled'))
