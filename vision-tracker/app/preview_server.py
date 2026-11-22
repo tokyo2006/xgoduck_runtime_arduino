@@ -235,12 +235,9 @@ $('startPerson').onclick = () => control('start','person');
 $('startBall').onclick = () => control('start','ball');
 $('stop').onclick = () => control('stop');
 async function grabFrame(){
-  const img = $('stream');
-  if(!img.naturalWidth) throw new Error('画面还没准备好，先点「跟随人」或等摄像头上线');
-  const c = document.createElement('canvas');
-  c.width = img.naturalWidth; c.height = img.naturalHeight;
-  c.getContext('2d').drawImage(img, 0, 0);
-  return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  const r = await fetch('/snapshot.jpg?t=' + Date.now(), {cache:'no-store'});
+  if(!r.ok) throw new Error('摄像头还没准备好（板子需通电）');
+  return await r.blob();
 }
 async function refreshFaces(){
   try{
@@ -380,6 +377,24 @@ def _make_handler(hub, faces=None, frame_url=None):
                 self.wfile.write(body)
                 return
 
+            if self.path == "/snapshot.jpg":
+                if not frame_url:
+                    self._json({"error": "no frame url configured"}, 503)
+                    return
+                import requests as _requests
+                try:
+                    resp = _requests.get(frame_url, timeout=4)
+                    resp.raise_for_status()
+                    body = resp.content
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception as exc:
+                    self._json({"error": str(exc)}, 502)
+                return
             if self.path == "/faces/available":
                 self._json({"available": bool(faces and faces.available)})
                 return
