@@ -273,8 +273,9 @@ class Bench:
             log.close()
 
     def camera_stop(self):
+        # Keep the warm-camera policy: external stop (tracker/preview) must not
+        # permanently disable the always-on frame source; the watchdog re-arms it.
         with self.lock:
-            self.auto_warm = False
             proc, self.camera = self.camera, None
             self.jpeg = None
             self.frame_ready.notify_all()
