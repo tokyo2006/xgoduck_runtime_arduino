@@ -31,8 +31,13 @@ def test_tof_reader_returns_grid(monkeypatch):
     assert r.read_mm() == 520.0
 
 
-def test_page_has_face_section():
-    html = preview_server.PAGE_HTML
-    assert "人脸识别" in html
-    assert "/faces/enroll" in html
-    assert "/faces/list" in html
+def test_pages_are_split():
+    track = preview_server.PAGE_HTML
+    assert 'href="/faces"' in track and 'id="startPerson"' in track
+    assert "/faces/enroll" not in track
+
+    faces = preview_server.PAGE_FACES_HTML
+    assert "人脸识别" in faces
+    assert "/faces/enroll" in faces and "/faces/list" in faces
+    assert 'id="startPerson"' not in faces
+    assert 'href="/"' in faces

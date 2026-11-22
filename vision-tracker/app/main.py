@@ -16,7 +16,7 @@ import yaml
 from .controller import Command, Limits, Servo
 from .detector import COCO_PERSON, COCO_SPORTS_BALL, YoloDetector
 from .source import (CockpitDriver, FakeDriver, FramePollSource, Light, MjpegSource,
-                     TofReader, Twist)
+                     TofPoller, TofReader, Twist, tof_payload)
 from .tracker import Detection, IouTracker
 
 CLASS_IDS = {"person": COCO_PERSON, "ball": COCO_SPORTS_BALL}
@@ -88,7 +88,7 @@ def main(argv=None):
                                  start_url=cfg["board"].get("camera_start_url"),
                                  stop_url=cfg["board"].get("camera_stop_url"),
                                  fps=float(tracking["target_fps"]))
-    tof = TofReader(cfg["board"]["tof_url"])
+    tof = TofPoller(TofReader(cfg["board"]["tof_url"]))
     light = Light(cfg["board"]["light_url"])
     driver = FakeDriver() if (args.dry_run or not args.drive) else CockpitDriver(
         cfg["board"]["motion_url"], cfg["driver"]["controller_id"])
@@ -162,7 +162,8 @@ def main(argv=None):
                     servo.reset()
                 if preview is not None:
                     preview.publish_status({"state": "idle", "fps": 0, "tracks": 0,
-                                            "target": None, "reason": "not_tracking"})
+                                            "target": None, "reason": "not_tracking",
+                                            "tof": tof_payload(tof.current())})
                 time.sleep(0.4)
                 continue
             paused = False
@@ -172,7 +173,8 @@ def main(argv=None):
                 servo.reset()
                 if preview is not None:
                     preview.publish_status({"state": "no_camera", "fps": 0,
-                                            "tracks": 0, "target": None})
+                                            "tracks": 0, "target": None,
+                                            "tof": tof_payload(tof.current())})
                 time.sleep(0.2)
                 continue
 
@@ -184,17 +186,14 @@ def main(argv=None):
             frame_no += 1
             frames_seen += 1
 
-            now = time.monotonic()
-            if now - last_tof > 0.5:
-                last_tof = now
-                tof_snapshot = tof.read()
-                tof_mm = None
-                if tof_snapshot:
-                    for key in ("center_mm", "min_mm"):
-                        value = tof_snapshot.get(key)
-                        if isinstance(value, (int, float)) and value > 0:
-                            tof_mm = float(value)
-                            break
+            tof_snapshot = tof.current()
+            tof_mm = None
+            if tof_snapshot:
+                for key in ("center_mm", "min_mm"):
+                    value = tof_snapshot.get(key)
+                    if isinstance(value, (int, float)) and value > 0:
+                        tof_mm = float(value)
+                        break
 
             track = pick_target(tracks, class_id)
             h, w = frame.shape[:2]
@@ -225,14 +224,7 @@ def main(argv=None):
                             "forward": round(cmd.forward, 3),
                             "yaw": round(cmd.yaw, 3),
                             "tof_mm": tof_mm,
-                            "tof": None if not tof_snapshot else {
-                                "center_mm": tof_snapshot.get("center_mm"),
-                                "min_mm": tof_snapshot.get("min_mm"),
-                                "max_mm": tof_snapshot.get("max_mm"),
-                                "valid_zones": tof_snapshot.get("valid_zones"),
-                                "age_ms": tof_snapshot.get("age_ms"),
-                                "grid_mm": tof_snapshot.get("grid_mm"),
-                            },
+                            "tof": tof_payload(tof_snapshot),
                         })
                 if writer is None and args.record:
                     fourcc = cv2.VideoWriter_fourcc(*"mp4v")

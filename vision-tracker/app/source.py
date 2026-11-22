@@ -1,5 +1,6 @@
 """Frame source + board driver. Both have fake twins so the loop is testable
 without a duck on the network."""
+import threading
 import time
 from dataclasses import dataclass
 
@@ -285,3 +286,60 @@ class Light:
             self.state = bool(enabled)
         except Exception:
             pass
+
+
+class TofPoller:
+    """Keeps the newest ToF snapshot in memory for the dashboard.
+
+    The preview page shows the 8x8 grid whether or not tracking is running, so
+    the sensor must be sampled independently of the control loop. A dedicated
+    thread owns the HTTP request; readers only copy the cached frame, so a slow
+    or absent sensor never stalls the loop.
+    """
+
+    def __init__(self, reader, interval=0.5, max_age_ms=1500):
+        self._reader = reader
+        self._interval = interval
+        self._max_age = max_age_ms / 1000.0
+        self._lock = threading.Lock()
+        self._data, self._stamp = None, 0.0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name='tof-poller', daemon=True)
+        self._thread.start()
+
+    def current(self):
+        """Latest frame, or None when absent or older than max_age_ms."""
+        with self._lock:
+            data, stamp = self._data, self._stamp
+        if data is None or time.monotonic() - stamp > self._max_age:
+            return None
+        return data
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2)
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                data = self._reader.read()
+            except Exception:
+                data = None
+            if data:
+                with self._lock:
+                    self._data, self._stamp = data, time.monotonic()
+            self._stop.wait(self._interval)
+
+
+def tof_payload(snapshot):
+    """Dashboard payload: the full grid plus the summary fields the page draws."""
+    if not snapshot:
+        return None
+    return {
+        "center_mm": snapshot.get("center_mm"),
+        "min_mm": snapshot.get("min_mm"),
+        "max_mm": snapshot.get("max_mm"),
+        "valid_zones": snapshot.get("valid_zones"),
+        "age_ms": snapshot.get("age_ms"),
+        "grid_mm": snapshot.get("grid_mm"),
+    }
