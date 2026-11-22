@@ -1,0 +1,75 @@
+"""YOLOv8 ONNX detector with letterbox preprocessing."""
+import numpy as np
+
+try:
+    import cv2
+except ImportError:  # tests can run without OpenCV
+    cv2 = None
+
+# COCO class ids we care about
+COCO_PERSON = 0
+COCO_SPORTS_BALL = 32
+
+
+class YoloDetector:
+    def __init__(self, model_path, imgsz=480, score_threshold=0.35, providers=None,
+                 num_threads=2):
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        # Cap threads: the NAS also runs ASR/TTS, and 2 threads already give
+        # 16 fps here (4 threads only 21 fps for twice the cores).
+        opts.intra_op_num_threads = int(num_threads)
+        self.session = ort.InferenceSession(
+            str(model_path), sess_options=opts,
+            providers=providers or ["CPUExecutionProvider"],
+        )
+        self.input_name = self.session.get_inputs()[0].name
+        self.imgsz = imgsz
+        self.score_threshold = score_threshold
+
+    def _letterbox(self, frame):
+        h, w = frame.shape[:2]
+        scale = min(self.imgsz / w, self.imgsz / h)
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        resized = cv2.resize(frame, (nw, nh))
+        canvas = np.full((self.imgsz, self.imgsz, 3), 114, dtype=np.uint8)
+        dx, dy = (self.imgsz - nw) // 2, (self.imgsz - nh) // 2
+        canvas[dy:dy + nh, dx:dx + nw] = resized
+        blob = canvas[:, :, ::-1].astype(np.float32) / 255.0     # BGR -> RGB
+        return np.ascontiguousarray(blob.transpose(2, 0, 1)[None]), scale, dx, dy
+
+    def detect(self, frame, class_ids=None):
+        """Return [(class_id, score, (x1, y1, x2, y2))] in pixels of the input frame."""
+        blob, scale, dx, dy = self._letterbox(frame)
+        preds = self.session.run(None, {self.input_name: blob})[0]
+        preds = np.squeeze(preds, 0).T                     # (N, 4+nc)
+        boxes, scores = preds[:, :4], preds[:, 4:]
+        class_ids_all = scores.argmax(1)
+        conf = scores.max(1)
+
+        keep = conf >= self.score_threshold
+        if class_ids is not None:
+            keep &= np.isin(class_ids_all, list(class_ids))
+        if not keep.any():
+            return []
+
+        boxes, conf, class_ids_all = boxes[keep], conf[keep], class_ids_all[keep]
+        # cx, cy, w, h -> x1, y1, x2, y2 in letterboxed coords
+        xy = np.empty_like(boxes)
+        xy[:, 0] = boxes[:, 0] - boxes[:, 2] / 2
+        xy[:, 1] = boxes[:, 1] - boxes[:, 3] / 2
+        xy[:, 2] = boxes[:, 0] + boxes[:, 2] / 2
+        xy[:, 3] = boxes[:, 1] + boxes[:, 3] / 2
+
+        indices = cv2.dnn.NMSBoxes(
+            xy.tolist(), conf.tolist(), self.score_threshold, 0.45)
+        out = []
+        for i in np.array(indices).flatten():
+            x1 = (xy[i, 0] - dx) / scale
+            y1 = (xy[i, 1] - dy) / scale
+            x2 = (xy[i, 2] - dx) / scale
+            y2 = (xy[i, 3] - dy) / scale
+            out.append((int(class_ids_all[i]), float(conf[i]), (x1, y1, x2, y2)))
+        return out

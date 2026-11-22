@@ -1,0 +1,243 @@
+"""Visual servoing loop: pull frames, detect every N frames, track, steer.
+
+Run:
+    python -m app.main --config config.yaml --target person
+    python -m app.main --config config.yaml --target ball --dry-run
+"""
+import argparse
+import signal
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import yaml
+
+from .controller import Command, Limits, Servo
+from .detector import COCO_PERSON, COCO_SPORTS_BALL, YoloDetector
+from .source import (CockpitDriver, FakeDriver, FramePollSource, Light, MjpegSource,
+                     TofReader, Twist)
+from .tracker import Detection, IouTracker
+
+CLASS_IDS = {"person": COCO_PERSON, "ball": COCO_SPORTS_BALL}
+
+
+def load_config(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def pick_target(tracks, class_id):
+    """Largest visible instance of the wanted class: standing in for 'closest'."""
+    best = None
+    best_area = 0.0
+    for track in tracks:
+        if track.class_id != class_id:
+            continue
+        x1, y1, x2, y2 = track.box
+        area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        if area > best_area:
+            best, best_area = track, area
+    return best
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=str(Path(__file__).parent.parent / "config.yaml"))
+    ap.add_argument("--target", choices=sorted(CLASS_IDS), default=None)
+    ap.add_argument("--model", default=str(Path(__file__).parent.parent / "models/yolov8n.onnx"))
+    ap.add_argument("--dry-run", action="store_true", help="print commands instead of driving")
+    ap.add_argument("--drive", action="store_true",
+                    help="actually command the duck (requires standing servos)")
+    ap.add_argument("--preview", action="store_true", help="show annotated frames in a window")
+    ap.add_argument("--serve", action="store_true", help="serve annotated MJPEG at --port")
+    ap.add_argument("--port", type=int, default=8099, help="preview server port")
+    ap.add_argument("--record", default="", help="write annotated video to this path")
+    ap.add_argument("--seconds", type=float, default=0, help="stop after N seconds (0 = run forever)")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config)
+    tracking = cfg["tracking"]
+    target_name = args.target or tracking["target"]
+    class_id = CLASS_IDS[target_name]
+
+    detector = YoloDetector(args.model, imgsz=tracking.get("detect_imgsz", 480),
+                            num_threads=tracking.get("detect_threads", 2))
+    tracker = IouTracker()
+    servo = Servo(Limits(
+        yaw_gain=tracking["yaw_gain"],
+        yaw_deadband=tracking["yaw_deadband"],
+        max_yaw=tracking["max_yaw"],
+        approach_below=tracking["approach_below"],
+        retreat_above=tracking["retreat_above"],
+        forward_speed=tracking["forward_speed"],
+        back_speed=tracking["back_speed"],
+        search_yaw=tracking["search_yaw"],
+        lost_grace_s=tracking["lost_grace_s"],
+        min_tof_mm=tracking["min_tof_mm"],
+        stop_tof_mm=tracking["stop_tof_mm"],
+    ))
+
+    source_kind = cfg["board"].get("source", "frame")
+    if source_kind == "stream":
+        source = MjpegSource(cfg["board"]["stream_url"],
+                             start_url=cfg["board"].get("camera_start_url"),
+                             stop_url=cfg["board"].get("camera_stop_url"))
+    else:
+        source = FramePollSource(cfg["board"]["frame_url"],
+                                 start_url=cfg["board"].get("camera_start_url"),
+                                 stop_url=cfg["board"].get("camera_stop_url"),
+                                 fps=float(tracking["target_fps"]))
+    tof = TofReader(cfg["board"]["tof_url"])
+    light = Light(cfg["board"]["light_url"])
+    driver = FakeDriver() if (args.dry_run or not args.drive) else CockpitDriver(
+        cfg["board"]["motion_url"], cfg["driver"]["controller_id"])
+
+    running = True
+
+    def shutdown(*_):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+
+    every = max(1, int(tracking["detect_every"]))
+    period = 1.0 / float(tracking["target_fps"])
+    last_tof, tof_mm = 0.0, None
+    frame_no = 0
+    last_cmd = None
+    writer = None
+    paused = False
+
+    if tracking.get("light_when_lost", True):
+        light.set(True)
+
+    print(f"[track] target={target_name} dry_run={args.dry_run}", flush=True)
+    started_at = time.monotonic()
+    frames_seen = 0
+    preview = None
+    if args.serve:
+        from .preview_server import PreviewServer
+        preview = PreviewServer(port=args.port).start()
+        print(f"[track] preview: http://<this-host>:{args.port}/", flush=True)
+    try:
+        while running:
+            if args.seconds and time.monotonic() - started_at >= args.seconds:
+                break
+            started = time.monotonic()
+            if preview is not None:
+                control = preview.hub.get_control()
+                if control.get("target"):
+                    target_name = control["target"]
+                    class_id = CLASS_IDS[target_name]
+                driving = bool(control.get("active"))
+            else:
+                driving = True
+            if not driving:
+                if not paused:
+                    driver.stop()
+                    paused = True
+                    source.close()          # release the camera entirely
+                    tracker.reset()
+                    servo.reset()
+                if preview is not None:
+                    preview.publish_status({"state": "idle", "fps": 0, "tracks": 0,
+                                            "target": None, "reason": "not_tracking"})
+                time.sleep(0.4)
+                continue
+            paused = False
+            frame = source.read()
+            if frame is None:
+                driver.stop()
+                servo.reset()
+                if preview is not None:
+                    preview.publish_status({"state": "no_camera", "fps": 0,
+                                            "tracks": 0, "target": None})
+                time.sleep(0.2)
+                continue
+
+            if frame_no % every == 0:
+                dets = detector.detect(frame, class_ids=[class_id])
+                tracks = tracker.update([Detection(c, s, b) for c, s, b in dets])
+            else:
+                tracks = tracker.update([])
+            frame_no += 1
+            frames_seen += 1
+
+            now = time.monotonic()
+            if now - last_tof > 0.5:
+                tof_mm, last_tof = tof.read_mm(), now
+
+            track = pick_target(tracks, class_id)
+            h, w = frame.shape[:2]
+            if track is not None:
+                x1, y1, x2, y2 = track.box
+                bbox = ((x1 + x2) / 2 / w, (y1 + y2) / 2 / h,
+                        (x2 - x1) / w, (y2 - y1) / h)
+            else:
+                bbox = None
+
+            cmd: Command = servo.step(bbox, tof_mm, period)
+            if driving:
+                driver.drive(Twist(cmd.forward, cmd.lateral, cmd.yaw))
+
+            if args.preview or args.record or args.serve:
+                from . import overlay
+                fps_now = frames_seen / max(1e-6, time.monotonic() - started_at)
+                annotated = overlay.draw(frame, tracks, track, cmd, fps_now, target_name)
+                if args.serve:
+                    ok, jpeg = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    if ok:
+                        preview.publish_jpeg(jpeg.tobytes(), {
+                            "state": "tracking" if track is not None else (
+                                "search" if cmd.searching else "idle"),
+                            "fps": round(fps_now, 1),
+                            "tracks": len(tracks),
+                            "target": None if track is None else track.track_id,
+                            "forward": round(cmd.forward, 3),
+                            "yaw": round(cmd.yaw, 3),
+                            "tof_mm": tof_mm,
+                        })
+                if writer is None and args.record:
+                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                    writer = cv2.VideoWriter(args.record, fourcc, 12.0,
+                                             (annotated.shape[1], annotated.shape[0]))
+                if writer is not None:
+                    writer.write(annotated)
+                if args.preview:
+                    cv2.imshow("duck tracking", annotated)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        running = False
+
+            if last_cmd is None or (abs(cmd.forward - last_cmd[0]) > 0.02
+                                    or abs(cmd.yaw - last_cmd[1]) > 0.1
+                                    or cmd.searching != last_cmd[2]):
+                print(f"[track] fwd={cmd.forward:+.2f} yaw={cmd.yaw:+.2f} "
+                      f"{'SEARCH' if cmd.searching else ''} "
+                      f"tof={tof_mm if tof_mm is not None else '-'} "
+                      f"tracks={len(tracks)}", flush=True)
+                last_cmd = (cmd.forward, cmd.yaw, cmd.searching)
+
+            elapsed = time.monotonic() - started
+            if elapsed < period:
+                time.sleep(period - elapsed)
+    finally:
+        driver.stop()
+        source.close()
+        if writer is not None:
+            writer.release()
+        if preview is not None:
+            preview.stop()
+        if args.preview:
+            cv2.destroyAllWindows()
+        if tracking.get("light_when_lost", True):
+            light.set(False)
+        elapsed = max(1e-6, time.monotonic() - started_at)
+        print(f"[track] stopped: {frames_seen} frames in {elapsed:.1f}s "
+              f"= {frames_seen/elapsed:.1f} fps", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

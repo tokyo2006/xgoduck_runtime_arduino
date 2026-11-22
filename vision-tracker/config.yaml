@@ -1,0 +1,35 @@
+# Duck vision tracking service
+board:
+  # frame = poll the newest still (low latency, default); stream = MJPEG (may buffer)
+  source: "frame"
+  frame_url: "http://192.168.50.116:9527/api/media/camera/frame"
+  # MJPEG stream served by the duck's media proxy (camera must be started first)
+  stream_url: "http://192.168.50.116:9527/api/media/camera/stream"
+  camera_start_url: "http://192.168.50.116:9527/api/media/camera/start"
+  camera_stop_url: "http://192.168.50.116:9527/api/media/camera/stop"
+  motion_url: "http://192.168.50.116:9527/api/cockpit/motion"
+  tof_url: "http://192.168.50.116:9527/api/tof/status"
+  light_url: "http://192.168.50.116:9527/api/media/camera/light"
+
+tracking:
+  target: person          # person | ball  (COCO class names)
+  detect_every: 3         # run the detector every N frames; tracker fills the gaps
+  detect_threads: 2       # N100: 2 threads = 63 ms/frame, 4 = 48 ms but starves ASR
+  detect_imgsz: 480
+  target_fps: 12
+  # controller gains / limits
+  yaw_gain: 1.2
+  yaw_deadband: 0.10      # normalized |cx-0.5| below this -> no turn
+  max_yaw: 0.8            # rad/s, board limit is 1.0
+  approach_below: 0.22    # bbox height ratio below this -> walk forward
+  retreat_above: 0.55     # bbox height ratio above this -> back off
+  forward_speed: 0.10     # m/s, board limit is 0.15
+  back_speed: 0.06
+  search_yaw: 0.35        # rad/s spin when the target is lost
+  lost_grace_s: 1.5       # keep the last command this long before searching
+  min_tof_mm: 350         # never walk forward closer than this
+  stop_tof_mm: 250        # back off below this
+  light_when_lost: true
+
+driver:
+  controller_id: "0d0c00000000000000000001"   # 24 lowercase hex
