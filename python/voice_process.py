@@ -209,7 +209,8 @@ class Runtime:
             # AEC 近端音频有失真，唤醒分数被压低（实测峰值 0.28），放宽阈值
             wakeword['threshold'] = min(float(wakeword['threshold']), 0.20)
         app = DuckApplication(dict(ota_url=ota_url(cfg), enable_wakeword=cfg['enable_wakeword'] and self.audio_ready,
-            enable_aec=cfg['enable_aec'], enable_camera=cfg['enable_camera'], enable_robot=True,
+            enable_aec=cfg['enable_aec'] and not cfg['server_aec'], enable_camera=cfg['enable_camera'],
+            enable_robot=True, server_aec=cfg['server_aec'],
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
             provisioned_bound=self.onboarding.bound, **audio_options,
             send_wake_word_data=False, auto_start_chat=False, ambient_sound={'enabled': False},

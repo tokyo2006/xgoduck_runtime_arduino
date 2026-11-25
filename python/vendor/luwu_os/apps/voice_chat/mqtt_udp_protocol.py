@@ -326,7 +326,8 @@ class MqttUdpProtocol:
             "type": "hello",
             "version": 3,
             "transport": "udp",
-            "features": {"mcp": True},
+            "features": {"mcp": True,
+                         "aec": bool(getattr(self, "server_aec", False))},
             "audio_params": {
                 "format": "opus",
                 "sample_rate": 16000,

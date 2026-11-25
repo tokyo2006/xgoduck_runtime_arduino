@@ -120,6 +120,8 @@ class Application:
         self.vision = None
         self._listen_timeout_task = None  # 倾听超时自动回待命任务
         self.aec_enabled = self._load_aec_state()  # 自动打断开关 (持久化)
+        # 服务端 AEC 模式：播放期间麦克风持续上行，由服务端做回声消除 + VAD 打断
+        self.server_aec = bool(self.config.get("server_aec", False))
         self.bound = None          # 服务器绑定状态 (OTA 探测), 供 UI 展示二维码
         self.status_callback = None  # 可选: (state, text) 供 UI 订阅
         self.emotion_callback = None  # 可选: (emotion_str) 供 UI 切换表情 (同 Omni SetEmotion)
@@ -215,10 +217,15 @@ class Application:
         self.audio.output_observer = self.config.get('output_observer')
         self.audio.output_reset_observer = self.config.get('output_reset_observer')
         self.audio.on_audio_frame = self._on_capture_frame
-        if os.environ.get('LUWU_WAKE_DUCK', '1') != '0':
+        if (not self.server_aec) and os.environ.get('LUWU_WAKE_DUCK', '1') != '0':
             self.audio.on_local_speech = self._on_local_speech
         # 首次运行(无持久化状态)时以 config.enable_aec 为准 (缺省关闭), 之后小程序开关优先
-        if not AEC_STATE_FILE.exists():
+        if self.server_aec:
+            # 服务端 AEC 需要未经处理的近端音频，本地再消一次会破坏参考对齐
+            self.aec_enabled = False
+            self.audio.aec_enabled = False
+            print("[app] 服务端 AEC 模式: 本地 AEC 关闭, 播报期间保留麦克风上行")
+        elif not AEC_STATE_FILE.exists():
             self.aec_enabled = bool(self.config.get("enable_aec", False))
         # 端侧 AEC 生效条件: 开关打开 且 AEC 库可用 (否则退回播放期关麦的旧行为)
         if self.aec_enabled and self.audio.aec.available:
@@ -271,6 +278,7 @@ class Application:
 
         # 4. 协议
         self.protocol = MqttUdpProtocol(mqtt_settings, self.loop)
+        self.protocol.server_aec = self.server_aec
         self.protocol.on_incoming_json = self._on_incoming_json
         self.protocol.on_incoming_audio = self._on_incoming_audio
         self.protocol.on_audio_channel_opened = self._on_audio_channel_opened
@@ -803,6 +811,15 @@ class Application:
             # 播报期间提高阈值：喇叭回声分数低于近距离人声，既能打断又不自唤醒
             self.wakeword._threshold = 0.25 if state == DeviceState.SPEAKING else 0.20
             self.wakeword._speaking_mode = state == DeviceState.SPEAKING
+        # 服务端 AEC 模式：播报期间麦克风是未消回声的原始信号，唤醒词会被音乐
+        # 干扰；打断交给服务端 VAD，这里暂停唤醒检测，离开播报状态再恢复。
+        if self.server_aec and self.wakeword is not None:
+            if state == DeviceState.SPEAKING and self.wakeword._running:
+                self.wakeword.stop()
+                self._wake_paused = True
+            elif state != DeviceState.SPEAKING and getattr(self, '_wake_paused', False):
+                self._wake_paused = False
+                self._resume_wakeword()
         self._cancel_listen_timeout()
         if state == DeviceState.LISTENING:
             # A full-duplex microphone still holds delayed samples of the last
@@ -824,13 +841,19 @@ class Application:
         elif state == DeviceState.SPEAKING:
             self._discard_wake_audio()
             self._speaking_guard_task = self._spawn(self._speaking_guard())
-            if self.audio.aec_enabled:
-                # 端侧 AEC: 输入流保持打开供唤醒检测（可喊唤醒词打断），
-                # 但播报期间不再上送音频：服务端 ASR 会把 TTS 回声识别成
-                # 用户说话，误判插话后打断回复（实测“啊同意等。”）。
+            if self.server_aec:
+                # 服务端 AEC: 播放期间继续上行原始麦克风，服务端用已播音频
+                # 做回声消除，再由 VAD 判定"用户在说话"并立即打断。
                 self.audio.open_input()
-            # 播报期间一律不上送麦克风音频（打断只走唤醒词/服务端指令）
-            self.audio.set_capture_enabled(False)
+                self.audio.set_capture_enabled(True)
+            else:
+                if self.audio.aec_enabled:
+                    # 端侧 AEC: 输入流保持打开供唤醒检测（可喊唤醒词打断），
+                    # 但播报期间不再上送音频：服务端 ASR 会把 TTS 回声识别成
+                    # 用户说话，误判插话后打断回复（实测“啊同意等。”）。
+                    self.audio.open_input()
+                # 播报期间不上送麦克风音频（打断只走唤醒词/服务端指令）
+                self.audio.set_capture_enabled(False)
         elif state == DeviceState.CONNECTING:
             self._emit_emotion("thinking")
         elif state == DeviceState.IDLE:
