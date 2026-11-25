@@ -75,6 +75,7 @@ SEND_WAV = _cue("send.wav")        # 进入思考 (LLM 已收到)
 # Duck uses 60 ms Opus frames. Keep 360 ms before wake and enough space
 # for the existing MQTT reconnect and hello retry windows.
 WAKE_PREROLL_FRAMES = 6
+SEND_IOT_DESCRIPTORS = False  # MCP 已覆盖全部设备能力
 WAKE_BUFFER_FRAMES = 270
 
 # 复用 apps/ai 的唤醒词检测
@@ -874,10 +875,13 @@ class Application:
         self.audio.update_server_params(
             sample_rate=self.protocol.server_sample_rate,
             frame_duration=self.protocol.server_frame_duration)
-        # 上报 IoT 描述符与状态
-        thing_manager = ThingManager.get_instance()
-        await self.protocol.send_iot_descriptors(thing_manager.get_descriptors_json())
-        await self.protocol.send_iot_states(thing_manager.get_states_json())
+        # 不再上报旧式 IoT 描述符：所有 Duck/self.* 能力已通过 MCP tools/list 暴露，
+        # 重复上报会让每个工具出现两份（duck_* 与 Duck_*），白占上下文还会让模型选错。
+        # 服务端仍需 IoT 时把它打开即可（见 docs）。
+        if SEND_IOT_DESCRIPTORS:
+            thing_manager = ThingManager.get_instance()
+            await self.protocol.send_iot_descriptors(thing_manager.get_descriptors_json())
+            await self.protocol.send_iot_states(thing_manager.get_states_json())
 
     async def _on_audio_channel_closed(self):
         print("[app] 音频通道已关闭")
