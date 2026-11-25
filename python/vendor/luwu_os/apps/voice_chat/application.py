@@ -681,7 +681,8 @@ class Application:
                 idle_since = None
             else:
                 idle_since = idle_since or time.monotonic()
-            if (idle_since and time.monotonic() - idle_since >= 10) or (
+            # 工具调用（天气/搜索）可能超过 10 秒没有音频，给 20 秒余量。
+            if (idle_since and time.monotonic() - idle_since >= 20) or (
                 time.monotonic() - started >= 180
             ):
                 print("[app] speaking 状态卡死，自动回待机", flush=True)
