@@ -132,6 +132,53 @@ class ForwardAvoidanceTest(unittest.TestCase):
         self.guard.update(data)
         self.assertFalse(self.guard.status()['forward_ready'])
 
+    def test_sensor_that_worked_then_goes_silent_blocks_forward_after_grace(self):
+        self.guard.update(frame(1000))
+        self.assertTrue(self.guard.status()['forward_ready'])
+        self.guard.update(ABSENT, )
+        self.now += .5
+        # Inside the grace window a single dropout must not interrupt a step.
+        self.assertEqual(self.guard.status()['state'], 'absent')
+        self.assertTrue(self.guard.limit([.2, 0, 0])[0] > 0)
+        self.now += .8
+        status = self.guard.status()
+        self.assertEqual(status['state'], 'fault')
+        self.assertFalse(status['forward_ready'])
+        self.assertEqual(self.guard.limit([.2, 0, 0]), [0, 0, 0])
+        self.assertEqual(self.guard.limit([-.2, 0, 0]), [-.2, 0, 0])
+        self.assertIn('测距', status['blocking_reason'])
+
+    def test_two_good_frames_clear_the_fault_latch(self):
+        self.guard.update(frame(1000))
+        self.guard.update(ABSENT)
+        self.now += 2.
+        self.assertFalse(self.guard.status()['forward_ready'])
+        self.guard.update(frame(900, 2))
+        self.assertFalse(self.guard.status()['forward_ready'])
+        self.guard.update(frame(900, 3))
+        self.assertTrue(self.guard.status()['forward_ready'])
+
+    def test_never_answering_sensor_never_wedges_the_duck(self):
+        for _ in range(4):
+            self.guard.update(ABSENT)
+            self.now += 1.
+        status = self.guard.status()
+        self.assertTrue(status['forward_ready'])
+        self.assertEqual(self.guard.limit([.2, 0, 0]), [.2, 0, 0])
+
+    def test_fresh_frame_without_targets_is_clear_not_a_fault(self):
+        empty = dict(state='ranging', fresh=True, seq=5, age_ms=10,
+                     grid_mm=[[None]*8 for _ in range(8)],
+                     target_count=[0]*64)
+        for _ in range(4):
+            empty['seq'] += 1
+            self.guard.update(empty)
+            self.now += .4
+        status = self.guard.status()
+        self.assertEqual(status['state'], 'clear')
+        self.assertTrue(status['forward_ready'])
+        self.assertEqual(self.guard.limit([.2, 0, 0]), [.2, 0, 0])
+
     def test_faster_roller_velocity_gets_larger_stopping_distance(self):
         self.guard.update(frame(125))
         status = self.guard.preview(.4)
