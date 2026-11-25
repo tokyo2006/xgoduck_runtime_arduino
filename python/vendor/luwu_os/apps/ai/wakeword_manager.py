@@ -114,6 +114,7 @@ class WakeWordManager:
         self._mel_pending = np.zeros(0, dtype=np.float32)
         self._mel_frames = max(0, (CLIP_SAMPLES - MEL_WINDOW - MEL_EDGE) // MEL_HOP)
         self._mel_incremental_fallbacks = 0
+        self._ab_check = os.environ.get('LUWU_WAKE_AB', '0') == '1'
 
         self._running = False
         self._thread = None
@@ -418,6 +419,10 @@ class WakeWordManager:
                         ring.fill(0)
                         filled_samples = 0
                         low_streak = 0
+                        # 断流后 mel 环形缓冲必须作废：否则新音频的帧会拼到
+                        # 断流前的旧帧后面，窗口内容错乱，唤醒分会大幅下降。
+                        self._mel_ring = None
+                        self._mel_pending = np.zeros(0, dtype=np.float32)
                     if self._on_audio is not None:
                         try:
                             self._on_audio(new_audio)
@@ -460,6 +465,18 @@ class WakeWordManager:
                     if not self._running:
                         break
 
+                    # 可选 A/B 校验（默认关闭，LUWU_WAKE_AB=1 打开）：
+                    # 高置信度窗口同时用整段重算验证增量结果是否一致。
+                    if (self._ab_check and self._incremental_mel and score >= 0.02
+                            and now - getattr(self, "_last_ab_at", 0.0) > 2.0):
+                        self._last_ab_at = now
+                        ref = self._predict(ring)
+                        print(
+                            f"[WakeWord] A/B 增量={score:.4f} 全量={ref:.4f} "
+                            f"差={abs(score - ref):.5f}",
+                            flush=True,
+                        )
+
                     if score > peak_score:
                         peak_score = score
 
@@ -470,7 +487,9 @@ class WakeWordManager:
                             f"score={score:.4f} peak={peak_score:.4f} audio_level={audio_level:.0f} "
                             f"inference_ms={inference_ms:.1f} "
                             f"overflows={stats['input_overflows']} queue_drops={stats['queue_drops']} "
-                            f"stale_blocks={stats['stale_blocks']} latency_ms={stats['input_latency_ms']}",
+                            f"stale_blocks={stats['stale_blocks']} "
+                            f"disc={stats['discontinuities']} "
+                            f"latency_ms={stats['input_latency_ms']}",
                             flush=True,
                         )
                         peak_score = 0.0
