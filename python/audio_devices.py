@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import threading
-import time
 import uuid
 from pathlib import Path
 from app_paths import DATA, PRIVATE, private_directory
@@ -170,77 +169,6 @@ class Volume:
         settings = config.get()
         self.value = settings['volume']
         self.boost = 10 ** (settings['output_gain_db'] / 20)
-        # 人声闪避：播放中检测到本地说话时临时压低喇叭，不写配置
-        self._ducking = False
-        self._duck_base = self.value
-        self._duck_level = None
-        self._duck_deadline = 0.0
-        self._duck_thread = None
-
-    # 实测：喇叭 25% 时唤醒分 0.78，90% 时只有 0.07
-    DUCK_LEVEL = 25
-    DUCK_HOLD_S = 1.8
-
-    def _set_hardware_level(self, value):
-        """只改混音器音量，不动配置文件。"""
-        try:
-            settings = self.config.get()
-            output = select_audio(self.cards(), 'output', settings['output_device'])
-        except Exception:
-            output = None
-        if not output:
-            return
-        for control in ('Speaker', 'PCM', 'Master', 'Headphone'):
-            try:
-                self.run(['amixer', '-c', output['card'], 'sset', control, f'{value}%', 'unmute'],
-                         check=True, capture_output=True, text=True, timeout=3)
-                return
-            except (OSError, subprocess.SubprocessError):
-                continue
-
-    def duck(self, value=None, hold_ms=None):
-        """临时压低音量供唤醒词穿透；到点或 unduck() 时恢复原值。"""
-        level = self.DUCK_LEVEL if value is None else max(0, min(100, int(value)))
-        hold = self.DUCK_HOLD_S if hold_ms is None else max(.2, hold_ms / 1000.)
-        with self.lock:
-            if not self._ducking:
-                self._duck_base = self.value
-                self._ducking = True
-                if self._duck_thread is None or not self._duck_thread.is_alive():
-                    self._duck_thread = threading.Thread(
-                        target=self._duck_watch, name='volume_duck', daemon=True)
-                    self._duck_thread.start()
-            self._duck_deadline = time.monotonic() + hold
-            changed = self._duck_level != level
-            self._duck_level = level
-            self.value = level
-        if changed:
-            self._set_hardware_level(level)
-
-    def unduck(self):
-        with self.lock:
-            if not self._ducking:
-                return
-            base = self._duck_base
-            self._ducking = False
-            self._duck_level = None
-            self.value = base
-        self._set_hardware_level(base)
-
-    def _duck_watch(self):
-        while True:
-            time.sleep(.1)
-            with self.lock:
-                if not self._ducking:
-                    return
-                if time.monotonic() < self._duck_deadline:
-                    continue
-                base = self._duck_base
-                self._ducking = False
-                self._duck_level = None
-                self.value = base
-            self._set_hardware_level(base)
-            return
 
     def apply(self, value=None):
         if value is None:

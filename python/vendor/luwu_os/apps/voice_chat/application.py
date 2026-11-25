@@ -31,11 +31,7 @@ from iot.robot_dog import RobotThing
 AEC_STATE_FILE = migrate_state_file(STATE_DIR / "voice_chat_aec.json", ["xiaozhi_aec.json"])
 
 # ---- 通用 MCP 工具 (对齐 RIG-Omni mcp_server.cc) 的系统资源 ----
-_env_root = os.environ.get("LUWU_ROOT")
-if not _env_root or not Path(_env_root).exists():
-    # 容器重建后 /opt/luwu-os 不存在；随包自带的前端模型在 vendor/luwu_os 下
-    _env_root = str(Path(__file__).resolve().parents[2])
-LUWU_ROOT = _env_root
+LUWU_ROOT = os.environ.get("LUWU_ROOT", "/opt/luwu-os")
 VOLUME_INI = Path(LUWU_ROOT) / "apps/settings/volume.ini"
 LANGUAGE_INI = Path(LUWU_ROOT) / "configs/language.ini"
 VERSION_INI = Path(LUWU_ROOT) / "version.txt"
@@ -45,15 +41,6 @@ _APP_ASSET_DIRS = [
     Path(__file__).resolve().parents[4] / "assets",   # /app/python/assets (wavs live here)
     Path(__file__).resolve().parents[5] / "assets",   # /app/assets (web assets)
 ]
-
-
-def _wake_probe(msg: str) -> None:
-    try:
-        with open("/tmp/wake_cue.log", "a", encoding="utf-8") as fh:
-            fh.write(msg + "\n")
-            fh.flush()
-    except Exception:
-        pass
 
 
 def _cue(name: str) -> str:
@@ -69,14 +56,15 @@ def _cue(name: str) -> str:
 
 
 DING_WAV = _cue("ding.wav")        # 回答完成提示音
-WAKE_CUE = _cue("wake-hello.wav")  # 唤醒确认语音（"你好，我在"）
+WAKE_CUE = _cue("wake-hello.wav")  # 唤醒确认音（本机固定鸭叫）
 SEND_WAV = _cue("send.wav")        # 进入思考 (LLM 已收到)
 
-# Duck uses 60 ms Opus frames. Keep 360 ms before wake and enough space
-# for the existing MQTT reconnect and hello retry windows.
-WAKE_PREROLL_FRAMES = 6
-SEND_IOT_DESCRIPTORS = False  # MCP 已覆盖全部设备能力
+# Duck uses 60 ms Opus frames. Allow for MQTT reconnect and hello retries
+# while buffering speech recorded after the wake cue.
 WAKE_BUFFER_FRAMES = 270
+# MCP 已覆盖全部设备能力；再上报旧式 IoT 描述符会让服务端把每个工具
+# 重复注册一遍（实测 26 个工具变成 52 个）。
+SEND_IOT_DESCRIPTORS = False
 
 # 复用 apps/ai 的唤醒词检测
 AI_APP_DIR = str(Path(LUWU_ROOT) / "apps/ai")
@@ -119,9 +107,8 @@ class Application:
         self.mcp = None
         self.vision = None
         self._listen_timeout_task = None  # 倾听超时自动回待命任务
+        self._speaking_guard_task = None  # 播报卡死兜底任务
         self.aec_enabled = self._load_aec_state()  # 自动打断开关 (持久化)
-        # 服务端 AEC 模式：播放期间麦克风持续上行，由服务端做回声消除 + VAD 打断
-        self.server_aec = bool(self.config.get("server_aec", False))
         self.bound = None          # 服务器绑定状态 (OTA 探测), 供 UI 展示二维码
         self.status_callback = None  # 可选: (state, text) 供 UI 订阅
         self.emotion_callback = None  # 可选: (emotion_str) 供 UI 切换表情 (同 Omni SetEmotion)
@@ -131,10 +118,10 @@ class Application:
         self._closing = False
         self._tasks = set()
         self._tts_generation = 0
-        self._shared_wake_capture = bool(config.get("wakeword", {}).get("shared_capture"))
-        self._wake_feed_count = 0
+        wake_cfg = config.get("wakeword", {})
+        self._shared_wake_capture = bool(wake_cfg.get("shared_capture"))
+        self._wake_interrupt_enabled = self._shared_wake_capture and bool(wake_cfg.get("interrupt_playback"))
         self._wake_audio_lock = threading.Lock()
-        self._wake_history = deque(maxlen=WAKE_PREROLL_FRAMES)
         self._wake_buffer = None
         self._wake_buffer_full = False
         self._chat_start_lock = asyncio.Lock()
@@ -217,15 +204,8 @@ class Application:
         self.audio.output_observer = self.config.get('output_observer')
         self.audio.output_reset_observer = self.config.get('output_reset_observer')
         self.audio.on_audio_frame = self._on_capture_frame
-        if (not self.server_aec) and os.environ.get('LUWU_WAKE_DUCK', '1') != '0':
-            self.audio.on_local_speech = self._on_local_speech
         # 首次运行(无持久化状态)时以 config.enable_aec 为准 (缺省关闭), 之后小程序开关优先
-        if self.server_aec:
-            # 服务端 AEC 需要未经处理的近端音频，本地再消一次会破坏参考对齐
-            self.aec_enabled = False
-            self.audio.aec_enabled = False
-            print("[app] 服务端 AEC 模式: 本地 AEC 关闭, 播报期间保留麦克风上行")
-        elif not AEC_STATE_FILE.exists():
+        if not AEC_STATE_FILE.exists():
             self.aec_enabled = bool(self.config.get("enable_aec", False))
         # 端侧 AEC 生效条件: 开关打开 且 AEC 库可用 (否则退回播放期关麦的旧行为)
         if self.aec_enabled and self.audio.aec.available:
@@ -278,7 +258,6 @@ class Application:
 
         # 4. 协议
         self.protocol = MqttUdpProtocol(mqtt_settings, self.loop)
-        self.protocol.server_aec = self.server_aec
         self.protocol.on_incoming_json = self._on_incoming_json
         self.protocol.on_incoming_audio = self._on_incoming_audio
         self.protocol.on_audio_channel_opened = self._on_audio_channel_opened
@@ -311,6 +290,7 @@ class Application:
             print("[app] 唤醒词功能未启用")
             return
         ww_cfg = self.config.get("wakeword", {})
+        playback_threshold = ww_cfg.get("playback_threshold")
         model_path = ww_cfg.get("model_path") or None
         if model_path is None and self._lang() == "en":
             # 英文系统用 Hi Luka 模型 (同 apps/ai 的语言分流)
@@ -319,6 +299,10 @@ class Application:
                 model_path = EN_MODEL_PATH
             except Exception as e:
                 print(f"[app] 英文唤醒词模型获取失败: {e}")
+
+        def threshold_for_context(context, default):
+            return playback_threshold if context[0] == DeviceState.SPEAKING else default
+
         self.wakeword = WakeWordManager(
             on_wakeup=self._on_wakeword_detected,
             model_path=model_path,
@@ -332,6 +316,8 @@ class Application:
             input_channels=ww_cfg.get('input_channels', 1),
             input_latency=ww_cfg.get('input_latency', .32),
             shared_input=self._shared_wake_capture,
+            detection_context=self._wake_detection_context if self._wake_interrupt_enabled else None,
+            threshold_for_context=threshold_for_context if playback_threshold is not None else None,
         )
         if self.wakeword.is_available():
             self._resume_wakeword()
@@ -340,99 +326,12 @@ class Application:
             print("[app] 唤醒词模型不可用")
             self.wakeword = None
 
-    def _on_local_speech(self, far_seconds=0.0):
-        """播放中检测到本地人声：短暂压低喇叭，让唤醒词能穿透音乐。
-
-        两道门槛：
-        - 喇叭已经连续放音 >= 8 秒（音乐；TTS 回复通常更短，不会被误触发）
-        - 或者唤醒模型分数已明显高于“纯回音”水平（>= 0.05）
-        """
-        if self.state != DeviceState.SPEAKING:
-            return
-        duck = self.config.get('duck_output_volume')
-        if not duck:
-            return
-        score = float(getattr(self.wakeword, 'last_score', 0.0) or 0.0)
-        long_playback = float(far_seconds or 0.0) >= self.config.get('duck_min_far_seconds', 8.0)
-        if not long_playback and score < self.config.get('duck_min_score', 0.05):
-            return
-        try:
-            duck()
-        except Exception as exc:
-            print(f"[app] 音量闪避失败: {exc}", flush=True)
-        else:
-            print(
-                f"[app] 检测到本地说话(score={score:.3f}, 连续放音={far_seconds:.1f}s)，"
-                f"临时降低喇叭音量",
-                flush=True,
-            )
-
-    def _wake_feed(self, pcm, captured_at=None, overflows=0, sequence=0):
-        """把采集流喂给唤醒检测，并记录喂流统计（诊断用）。"""
-        try:
-            self._wake_feed_count += 1
-            if self._wake_feed_count % 100 == 1:
-                with open("/tmp/wake_feed.log", "a", encoding="utf-8") as fh:
-                    fh.write(f"feeds={self._wake_feed_count} bytes={len(pcm)} "
-                             f"running={getattr(self.wakeword, '_running', '?')} "
-                             f"state={self.state}\n")
-                    fh.flush()
-        except Exception:
-            pass
-        raw_pcm = pcm
-        try:
-            # 增益策略（2026-11-22 实测）：
-            # - 待机原始近端：固定 ×12。逐块归一化会把每 60ms 都拉到 RMS 3000，
-            #   相当于把底噪（RMS≈130）放大 23 倍到说话响度，信噪比被抹平，
-            #   同一段真人语音得分从 0.37~0.74 掉到 0.06~0.43。
-            # - AEC 链路：近端幅度被压得很低（实测 audio_level≈67），
-            #   仍按 RMS 归一化后再喂，保证播报中喊唤醒词能打断。
-            if pcm:
-                import numpy as _np
-                samples = _np.frombuffer(pcm, dtype=_np.int16).astype(_np.float32)
-                if getattr(self.audio, 'wake_aec_active', False):
-                    rms = float(_np.sqrt(_np.mean(samples * samples))) or 1.0
-                    if rms < 3000.0:
-                        samples = _np.clip(samples * min(30.0, 3000.0 / rms), -32768, 32767)
-                else:
-                    samples = _np.clip(samples * 12.0, -32768, 32767)
-                pcm = samples.astype(_np.int16).tobytes()
-            self._wake_dump(raw_pcm, pcm)
-            self.wakeword.feed_pcm(pcm, captured_at, overflows, sequence)
-        except Exception as exc:
-            try:
-                with open("/tmp/wake_feed.log", "a", encoding="utf-8") as fh:
-                    fh.write(f"feed error: {type(exc).__name__} {exc}\n")
-                    fh.flush()
-            except Exception:
-                pass
-
-    def _wake_dump(self, raw_pcm, fed_pcm):
-        """诊断: /tmp/wake_dump_on 存在时落盘唤醒喂流 (raw 与增益后各 8MB 上限)."""
-        try:
-            if not os.path.exists("/tmp/wake_dump_on"):
-                return
-            used = getattr(self, "_wake_dump_bytes", 0)
-            if used > 8_000_000:
-                return
-            with open("/tmp/wake_raw.pcm", "ab") as fh:
-                fh.write(raw_pcm)
-            with open("/tmp/wake_fed.pcm", "ab") as fh:
-                fh.write(fed_pcm)
-            self._wake_dump_bytes = used + len(raw_pcm)
-        except Exception:
-            pass
-
     def _resume_wakeword(self):
         if self.wakeword is None:
             return
         if self._shared_wake_capture:
-            self.audio.on_idle_audio = self._wake_feed
+            self.audio.on_idle_audio = self.wakeword.feed_pcm
             self.audio.open_input()
-        if self.wakeword is not None:
-            self.wakeword._threshold = (
-                0.25 if self.state == DeviceState.SPEAKING else 0.20
-            )
         if not self.wakeword._running:
             self.wakeword.start()
 
@@ -507,45 +406,36 @@ class Application:
         """唤醒词文案按语言分流: cn=小陆同学, en=Hi Luka (对应不同 ONNX 模型)"""
         return "Hi Luka" if self._lang() == "en" else "小陆同学"
 
-    def _on_wakeword_detected(self, *args):
+    def _wake_detection_context(self):
+        if self._closing:
+            return None
+        state = self.state
+        if state == DeviceState.IDLE or (state == DeviceState.SPEAKING and not self.aborted):
+            return state, self._tts_generation
+        return None
+
+    def _on_wakeword_detected(self, context=None):
         """唤醒词回调 (来自检测线程)"""
         print("[app] 检测到唤醒词")
         if self.loop is None or self._closing:
             return
-        self.loop.call_soon_threadsafe(lambda: self._spawn(self._handle_wakeword()))
+        self.loop.call_soon_threadsafe(lambda: self._spawn(self._handle_wakeword(context)))
 
     def _play_wake_sound(self):
         """Local wake acknowledgement; products can supply a fixed cue."""
-        cue = WAKE_CUE or DING_WAV
-        if cue:
-            self.audio.play_wav(cue)
+        self.audio.play_wav(WAKE_CUE or DING_WAV)
 
-    async def _handle_wakeword(self):
+    async def _handle_wakeword(self, context=None):
+        if self._closing or (context is not None and context != self._wake_detection_context()):
+            return
         if self.state == DeviceState.SPEAKING:
             await self.abort_speaking(AbortReason.WAKE_WORD_DETECTED)
-            if self.audio is not None:
+            if not self._wake_interrupt_enabled and self.audio is not None:
                 self._play_wake_sound()
         elif self.state == DeviceState.IDLE:
             await self.start_chat(wake_word=self._wake_word())
-        elif self.state == DeviceState.LISTENING:
-            # 会话已开时又喊了一次唤醒词: 丢掉这轮提问, 重新打招呼,
-            # 而不是把「小鸭小鸭」当成问题喂给模型。
-            print("[app] 会话中重复唤醒, 重新打招呼")
-            self._back_to_idle()
-            await self.start_chat(wake_word=self._wake_word())
         else:
             return
-
-    # 同音误识别很常见: 小鸭/小丫/小亚/小呀... 只接受短句 + 限定字集,
-    # 避免「好呀」「哎呀」这类口头禅误触发。
-    _WAKE_CHARS = set("小晓筱鸭丫亚呀压鸦吖")
-
-    def _looks_like_wake_word(self, text: str) -> bool:
-        if self._lang() == "en":
-            return "".join((text or "").lower().split()) in (
-                "hiluka", "hailuka", "hailuca", "hyluka")
-        cleaned = "".join(ch for ch in (text or "") if ch not in "，。！？、,.!?…~—- 　")
-        return 2 <= len(cleaned) <= 8 and set(cleaned) <= self._WAKE_CHARS
 
     def _on_activation_code(self, code, message):
         """OTA 验证码提示钩子 (可接屏幕/TTS)"""
@@ -592,42 +482,31 @@ class Application:
 
     async def _connect_chat(self, wake_word):
         frames = None
-        preroll = 0
         if wake_word and self._shared_wake_capture and self.wakeword is not None:
-            with self._wake_audio_lock:
-                # 不回放唤醒前音频：那段里几乎全是唤醒词本身，ASR 会把它当成
-                # 用户的第一句话（"小鸭小鸭"被识别成乱码后模型会乱答）。
-                self._wake_history.clear()
-            self._wake_buffer = None
+            frames = self._prepare_wake_buffer()
         self._set_state(DeviceState.CONNECTING)
-        if self.wakeword and not self._shared_wake_capture:
-            # 只有唤醒检测独占麦克风时才需要停；共享采集模式下
-            # 检测始终跟随采集流，会话中也能喊唤醒词打断。
+        if self.wakeword and not self._wake_interrupt_enabled:
             self.wakeword.stop()
 
         if wake_word and self.audio is not None:
-            # 提示音必须在音频通道重建之前入队：open_audio_channel() 会清空播放缓冲。
-            self._play_wake_sound()
             if frames is None:
-                # 等提示音播完再开麦（端侧无 AEC，边播边听会把提示音收进 ASR）。
+                self._play_wake_sound()
                 await asyncio.to_thread(self.audio.wait_playback_done, 2.0)
-                _wake_probe(f"after_wait state={self.state} closing={self._closing}")
                 if self._closing or self.state != DeviceState.CONNECTING:
                     return
+            else:
+                cue_ready = self._start_wake_cue(frames)
 
         protocol = self.protocol
-        opened = protocol.is_audio_channel_opened() or await protocol.open_audio_channel()
-        _wake_probe(f"opened={opened} state={self.state}")
-        if not opened:
+        if not protocol.is_audio_channel_opened() and not await protocol.open_audio_channel():
             return
         if self._closing or self.state != DeviceState.CONNECTING:
             await protocol.close_audio_channel()
             return
+        if frames is not None and (not await cue_ready or self._wake_buffer is not frames):
+            return
 
-        if wake_word and (
-            self.config.get("send_wake_word_data", False)
-            or wake_word.startswith("[device_call]")
-        ):
+        if wake_word and self.config.get("send_wake_word_data", False):
             # 同 Omni CONFIG_SEND_WAKE_WORD_DATA: 关闭时不上报唤醒词,
             # 直接进倾听 (服务端不回开场问候)
             await protocol.send_wake_word_detected(wake_word)
@@ -644,13 +523,36 @@ class Application:
             await asyncio.sleep(.06)
         if self._closing or self.state != DeviceState.CONNECTING:
             return
-        _wake_probe("listening_sent")
         self._set_state(DeviceState.LISTENING)
-        _wake_probe(f"state={self.state} capture={self.audio._capture_enabled}")
         if frames is not None:
-            await self._send_wake_audio(protocol, frames, preroll)
+            await self._send_wake_audio(protocol, frames)
 
-    async def _send_wake_audio(self, protocol, frames, preroll):
+    def _prepare_wake_buffer(self):
+        self.audio.set_capture_enabled(False)
+        with self._wake_audio_lock:
+            self._wake_buffer = deque()
+            self._wake_buffer_full = False
+            return self._wake_buffer
+
+    def _start_wake_cue(self, frames):
+        started = time.monotonic()
+        self._play_wake_sound()
+        return self._spawn(self._capture_after_wake_cue(frames, started))
+
+    async def _capture_after_wake_cue(self, frames, started):
+        played = await asyncio.to_thread(self.audio.wait_playback_done, 2.0)
+        if self._closing or self._wake_buffer is not frames:
+            return False
+        if not played:
+            self.audio.clear_play_queue()
+            started = time.monotonic()
+        with self._wake_audio_lock:
+            frames.clear()
+            self._wake_buffer_full = False
+            self.audio.set_capture_enabled(True, after_playback=started)
+        return True
+
+    async def _send_wake_audio(self, protocol, frames):
         sent = 0
         while not self._closing and self.state == DeviceState.LISTENING:
             with self._wake_audio_lock:
@@ -671,69 +573,12 @@ class Application:
             # Catch up at three times real time without a burst of UDP packets.
             await asyncio.sleep(.02)
         if sent:
-            print(f"[app] 唤醒收音已补传 {sent} 帧，含预录 {preroll} 帧", flush=True)
+            print(f"[app] 唤醒提示音后音频已补传 {sent} 帧", flush=True)
 
     def _discard_wake_audio(self):
         with self._wake_audio_lock:
-            self._wake_history.clear()
             self._wake_buffer = None
             self._wake_buffer_full = False
-
-    async def prepare_for_notify(self) -> bool:
-        """把设备从不适合播报的状态拉回 idle；正在出声时不打断。"""
-        if self._closing:
-            return False
-        if self.state == DeviceState.IDLE:
-            return True
-        try:
-            if self.audio is not None and not self.audio.is_playback_idle():
-                return False
-            if self.state == DeviceState.LISTENING:
-                await self.stop_chat()
-            else:
-                self._back_to_idle()
-        except Exception as exc:
-            print(f"[app] prepare_notify failed: {exc}", flush=True)
-            return False
-        return self.state == DeviceState.IDLE
-
-
-    async def _speaking_guard(self):
-        """播报结束后若状态卡在 speaking，自动回待机。"""
-        idle_since = None
-        started = time.monotonic()
-        # 点播一首歌就有 4~5 分钟，180 秒的硬上限会把正在播放的音乐掐断
-        # （实测 12:24:35 触发，歌曲还剩 1 分半）。只在真正没有音频时才回收状态。
-        for _ in range(1800):
-            await asyncio.sleep(1)
-            if self.state != DeviceState.SPEAKING:
-                return
-            buffered = 0.0
-            try:
-                status = self.audio.playback_status() if self.audio else {}
-                buffered = float(status.get("pcm_buffer_ms") or 0) + float(
-                    status.get("queued_audio_ms") or 0
-                )
-            except Exception:
-                buffered = 0.0
-            if buffered > 50:
-                idle_since = None
-            else:
-                idle_since = idle_since or time.monotonic()
-            # 工具调用（天气/搜索）可能超过 10 秒没有音频，给 20 秒余量。
-            if (idle_since and time.monotonic() - idle_since >= 20) or (
-                time.monotonic() - started >= 1800
-            ):
-                print("[app] speaking 状态卡死，自动回待机", flush=True)
-                self._back_to_idle()
-                return
-
-    async def notify(self, text: str) -> bool:
-        """主动播报：打开会话并让服务端直接 TTS（不经过 LLM/ASR）。"""
-        if not await self.prepare_for_notify():
-            return False
-        await self.start_chat(wake_word=f"[device_call] {text}")
-        return True
 
     async def toggle_chat(self):
         """手动触发 (按键/外部命令, 同 Omni ToggleChatState):
@@ -769,21 +614,68 @@ class Application:
         self._notify_status(DeviceState.IDLE, "待命")
 
     async def abort_speaking(self, reason, relisten=False):
-        if self.aborted:
+        if self.aborted or self._closing:
             return
         self.aborted = True
         self._tts_generation += 1
+        if (reason == AbortReason.WAKE_WORD_DETECTED and self._wake_interrupt_enabled
+                and self.protocol is not None and self.protocol.is_audio_channel_opened()):
+            await self._relisten_after_wake(self.protocol)
+            return
         self.audio.clear_play_queue()
         if self.protocol:
             await self.protocol.send_abort_speaking(reason)
         # 打断后立即转倾听: 唤醒词打断默认转; 手动打断由 relisten 指定 (同 Omni 打断后继续对话)
-        if (relisten or reason == AbortReason.WAKE_WORD_DETECTED) and \
+        if self.protocol and (relisten or reason == AbortReason.WAKE_WORD_DETECTED) and \
                 self.protocol.is_audio_channel_opened():
             await asyncio.sleep(0.1)
             await self.protocol.send_start_listening(ListeningMode.AUTO_STOP)
             self._set_state(DeviceState.LISTENING)
         else:
             self._back_to_idle()
+
+    async def _relisten_after_wake(self, protocol):
+        generation, session_id = self._tts_generation, protocol.session_id
+        # The cleared answer still rings in the DAC/acoustic path. Keep AEC
+        # for the first uploaded sentence even when the switch is off.
+        self.audio.wake_echo_cancel = True
+        frames = self._prepare_wake_buffer()
+
+        def same_session():
+            return (self.protocol is protocol and protocol.session_id == session_id
+                    and protocol.is_audio_channel_opened())
+
+        try:
+            # Drop the queued and device-buffered answer immediately. Delayed
+            # mic samples still contain its echo, so keep the render reference.
+            self.audio.clear_play_queue(reset_aec=False)
+            print("[app] 唤醒词打断播放", flush=True)
+            cue_ready = self._start_wake_cue(frames)
+            if not await protocol.send_abort_speaking(AbortReason.WAKE_WORD_DETECTED):
+                return
+            if not await cue_ready:
+                return
+            if self._closing or self._wake_buffer is not frames or not same_session():
+                return
+            if not await protocol.send_start_listening(ListeningMode.AUTO_STOP, wait_published=True):
+                return
+            await asyncio.sleep(.06)
+            if self._closing or self._wake_buffer is not frames or not same_session():
+                return
+            self.keep_listening = True
+            self._set_state(DeviceState.LISTENING)
+            await self._send_wake_audio(protocol, frames)
+        finally:
+            if not self._closing:
+                if self.state == DeviceState.LISTENING and self._tts_generation == generation:
+                    self.audio.wake_echo_cancel = False
+                if self._wake_buffer is frames:
+                    try:
+                        if same_session():
+                            await protocol.close_audio_channel()
+                    finally:
+                        if self._wake_buffer is frames:
+                            self._back_to_idle()
 
     def _set_state(self, state):
         if self._closing:
@@ -792,34 +684,19 @@ class Application:
             return
         previous_state = self.state
         self.state = state
-        if state != DeviceState.SPEAKING:
-            unduck = self.config.get('unduck_output_volume')
-            if unduck:
-                try:
-                    unduck()
-                except Exception:
-                    pass
+        playback_wake = self._wake_interrupt_enabled and self.wakeword is not None
+        keep_wake_echo = (playback_wake and previous_state == DeviceState.SPEAKING
+                          and state == DeviceState.LISTENING and self._wake_buffer is not None)
+        if playback_wake:
+            self.audio.on_chat_wake_audio = self.wakeword.feed_pcm if state != DeviceState.IDLE else None
+            # TTS-time AEC follows the mini-program switch; wake itself listens
+            # to the raw near-end, so playback no longer forces AEC on.
+            self.audio.wake_echo_cancel = keep_wake_echo
         if state != DeviceState.IDLE:
             self._pause_ambient()
-            # 共享采集：唤醒喂流全程保留，切状态也不摘
+            if self._shared_wake_capture:
+                self.audio.on_idle_audio = None
         print(f"[app] 状态: {state}")
-        if self.audio is not None:
-            # 唤醒喂流始终用原始近端：APM 的自适应滤波会把近端压掉约 17dB，
-            # 播报期间连用户喊唤醒词也会被压掉（实测打断失效）。
-            self.audio.wake_aec = False
-        if self.wakeword is not None:
-            # 播报期间提高阈值：喇叭回声分数低于近距离人声，既能打断又不自唤醒
-            self.wakeword._threshold = 0.25 if state == DeviceState.SPEAKING else 0.20
-            self.wakeword._speaking_mode = state == DeviceState.SPEAKING
-        # 服务端 AEC 模式：播报期间麦克风是未消回声的原始信号，唤醒词会被音乐
-        # 干扰；打断交给服务端 VAD，这里暂停唤醒检测，离开播报状态再恢复。
-        if self.server_aec and self.wakeword is not None:
-            if state == DeviceState.SPEAKING and self.wakeword._running:
-                self.wakeword.stop()
-                self._wake_paused = True
-            elif state != DeviceState.SPEAKING and getattr(self, '_wake_paused', False):
-                self._wake_paused = False
-                self._resume_wakeword()
         self._cancel_listen_timeout()
         if state == DeviceState.LISTENING:
             # A full-duplex microphone still holds delayed samples of the last
@@ -827,7 +704,7 @@ class Application:
             # across a normal reply boundary. An actual interruption or a
             # playback timeout still uses the normal reset/flush path.
             preserve_reference = (previous_state == DeviceState.SPEAKING
-                                  and self.audio.aec_enabled
+                                  and (self.audio.aec_enabled or keep_wake_echo)
                                   and self.audio.is_playback_idle())
             if previous_state == DeviceState.CONNECTING and self._wake_buffer is not None:
                 self.audio.clear_play_queue(clear_pcm=False, reset_aec=False)
@@ -841,23 +718,45 @@ class Application:
         elif state == DeviceState.SPEAKING:
             self._discard_wake_audio()
             self._speaking_guard_task = self._spawn(self._speaking_guard())
-            if self.server_aec:
-                # 服务端 AEC: 播放期间继续上行原始麦克风，服务端用已播音频
-                # 做回声消除，再由 VAD 判定"用户在说话"并立即打断。
+            if self.audio.aec_enabled or playback_wake:
                 self.audio.open_input()
                 self.audio.set_capture_enabled(True)
             else:
-                if self.audio.aec_enabled:
-                    # 端侧 AEC: 输入流保持打开供唤醒检测（可喊唤醒词打断），
-                    # 但播报期间不再上送音频：服务端 ASR 会把 TTS 回声识别成
-                    # 用户说话，误判插话后打断回复（实测“啊同意等。”）。
-                    self.audio.open_input()
-                # 播报期间不上送麦克风音频（打断只走唤醒词/服务端指令）
                 self.audio.set_capture_enabled(False)
         elif state == DeviceState.CONNECTING:
             self._emit_emotion("thinking")
         elif state == DeviceState.IDLE:
             self._emit_emotion("neutral")         # 同 Omni: IDLE → neutral
+
+    async def _speaking_guard(self):
+        """播报结束后若状态卡在 speaking，自动回待机。"""
+        idle_since = None
+        started = time.monotonic()
+        # 点播一首歌就有 4~5 分钟，180 秒的硬上限会把正在播放的音乐掐断
+        # （实测 12:24:35 触发，歌曲还剩 1 分半）。只在真正没有音频时才回收状态。
+        for _ in range(1800):
+            await asyncio.sleep(1)
+            if self.state != DeviceState.SPEAKING:
+                return
+            buffered = 0.0
+            try:
+                status = self.audio.playback_status() if self.audio else {}
+                buffered = float(status.get("pcm_buffer_ms") or 0) + float(
+                    status.get("queued_audio_ms") or 0
+                )
+            except Exception:
+                buffered = 0.0
+            if buffered > 50:
+                idle_since = None
+            else:
+                idle_since = idle_since or time.monotonic()
+            # 工具调用（天气/搜索）可能超过 10 秒没有音频，给 20 秒余量。
+            if (idle_since and time.monotonic() - idle_since >= 20) or (
+                time.monotonic() - started >= 1800
+            ):
+                print("[app] speaking 状态卡死，自动回待机", flush=True)
+                self._back_to_idle()
+                return
 
     def _cancel_listen_timeout(self):
         if self._listen_timeout_task and not self._listen_timeout_task.done():
@@ -911,9 +810,6 @@ class Application:
                     else:
                         self._wake_buffer_full = True
                     return
-                if self.state == DeviceState.IDLE:
-                    self._wake_history.append(opus_bytes)
-                    return
         protocol = self.protocol
         if self._capture_can_send() and protocol and protocol.is_audio_channel_opened():
             asyncio.run_coroutine_threadsafe(
@@ -921,10 +817,11 @@ class Application:
 
     def _capture_can_send(self):
         return not self._closing and (self.state == DeviceState.LISTENING or
-                                     (self.state == DeviceState.SPEAKING and self.audio.aec_enabled))
+                                     (self.state == DeviceState.SPEAKING and not self.aborted
+                                      and self.audio.aec_enabled))
 
     async def _send_live_audio(self, protocol, session_id, opus_bytes):
-        if (self._capture_can_send() and self.protocol is protocol
+        if (self._wake_buffer is None and self._capture_can_send() and self.protocol is protocol
                 and protocol.session_id == session_id and protocol.is_audio_channel_opened()):
             await protocol.send_audio(opus_bytes, 0)
 
@@ -937,13 +834,11 @@ class Application:
         self.audio.update_server_params(
             sample_rate=self.protocol.server_sample_rate,
             frame_duration=self.protocol.server_frame_duration)
-        # 不再上报旧式 IoT 描述符：所有 Duck/self.* 能力已通过 MCP tools/list 暴露，
-        # 重复上报会让每个工具出现两份（duck_* 与 Duck_*），白占上下文还会让模型选错。
-        # 服务端仍需 IoT 时把它打开即可（见 docs）。
+        # 上报 IoT 描述符与状态
+        thing_manager = ThingManager.get_instance()
         if SEND_IOT_DESCRIPTORS:
-            thing_manager = ThingManager.get_instance()
             await self.protocol.send_iot_descriptors(thing_manager.get_descriptors_json())
-            await self.protocol.send_iot_states(thing_manager.get_states_json())
+        await self.protocol.send_iot_states(thing_manager.get_states_json())
 
     async def _on_audio_channel_closed(self):
         print("[app] 音频通道已关闭")
@@ -959,7 +854,7 @@ class Application:
         self._notify_status(DeviceState.IDLE, f"网络错误: {message}")
 
     def _on_incoming_audio(self, payload, timestamp):
-        if not self._closing and self.state == DeviceState.SPEAKING:
+        if not self._closing and self.state == DeviceState.SPEAKING and not self.aborted:
             self.audio.write_opus(payload)
 
     def _on_incoming_json(self, data):
@@ -972,23 +867,17 @@ class Application:
             text = data.get("text", "")
             if text:
                 print(f"[app] >> 用户: {text}")
-                if self.state == DeviceState.LISTENING and self._looks_like_wake_word(text):
-                    # 兜底: 唤醒检测漏了但这句明显就是唤醒词, 同样按重新打招呼处理
-                    print("[app] 识别到唤醒词 -> 重新打招呼")
-                    self._spawn(self._handle_wakeword())
-                    return
                 self._notify_status(self.state, text)
                 # 播报中收到 STT = 服务端 VAD 已确认打断, 立即清掉残余 TTS 音频
                 # (打断发生到服务端停发 TTS 有 RTT 窗口, 队列里会残留几百毫秒)
-                if self.state == DeviceState.SPEAKING:
+                if self.state == DeviceState.SPEAKING and not self.aborted:
                     self.audio.clear_play_queue()
                 # 同 Omni: 收到 STT 识别结果, 聆听中切思考表情
                 if self.state == DeviceState.LISTENING:
                     self._emit_emotion("thinking")
                     if not self.audio.aec_enabled:
                         # 非打断模式: 进入思考 (LLM 已收到) 提示音
-                        if SEND_WAV:
-                            self.audio.play_wav(SEND_WAV)
+                        self.audio.play_wav(SEND_WAV)
         elif msg_type == "llm":
             # 同 Omni: llm 消息携带 emotion 字段 → 切换表情
             emotion = data.get("emotion")
@@ -1061,6 +950,8 @@ class Application:
               f"本地处理={(time.monotonic()-started)*1000:.1f}ms")
 
     def _handle_tts(self, data):
+        if self.state == DeviceState.SPEAKING and self.aborted:
+            return
         state = data.get("state", "")
         if state == "start":
             self._tts_generation += 1
@@ -1103,14 +994,15 @@ class Application:
             return
         if self.keep_listening and self.protocol.is_audio_channel_opened():
             await self.protocol.send_start_listening(ListeningMode.AUTO_STOP)
+            if (self.state != DeviceState.SPEAKING or self.aborted
+                    or generation != self._tts_generation):
+                return
             self._set_state(DeviceState.LISTENING)
         else:
             self._back_to_idle()
-        if self.config.get("beep_on_reply_end", False) and not self.audio.aec_enabled:
-            # 可选: 回答完成提示音。默认关闭，避免和唤醒确认语混淆。
-            cue = DING_WAV
-            if cue:
-                self.audio.play_wav(cue)
+        if not self.audio.aec_enabled:
+            # 非打断模式: 回答完成提示音 (状态切换后再播, LISTENING/IDLE 会清队列)
+            self.audio.play_wav(DING_WAV)
 
     # ================= 自动打断开关 (MCP self.set_aec, 对齐 RIG-Omni) =================
     @staticmethod
@@ -1156,10 +1048,10 @@ class Application:
         self.aec_enabled = want
         if self.audio is not None:
             self.audio.aec_enabled = want
-            if self.state == DeviceState.SPEAKING:
-                # 播报中切换也只影响输入流；上送始终关闭，防 TTS 回声自打断
-                self.audio.set_capture_enabled(False)
-                if want:
+            if self.state == DeviceState.SPEAKING and not self.aborted:
+                playback_wake = self._wake_interrupt_enabled and self.wakeword is not None
+                self.audio.set_capture_enabled(want or playback_wake)
+                if want or playback_wake:
                     self.audio.open_input()
         self._save_aec_state(want)
         print(f"[app] 自动打断已{'开启' if want else '关闭'}")
@@ -1358,84 +1250,18 @@ class Application:
         return self.vision is not None and self.vision.camera_available
 
     def mcp_take_photo(self, question) -> str:
-        """self.camera.take_photo: 拍照 → 上屏预览 (VLM 分析期间用户可看) → 服务端 VLM 分析
-
-        环境太暗时自动开补光灯补一帧，分析结束后恢复原状态。
-        """
+        """self.camera.take_photo: 拍照 → 上屏预览 (VLM 分析期间用户可看) → 服务端 VLM 分析"""
         if self.vision is None or not self.vision.camera_available:
             raise RuntimeError("相机不可用")
         jpeg, img = self.vision.capture()
-        lit = self._auto_light(img)
-        if lit:
+        if self.photo_callback:
             try:
-                jpeg, img = self.vision.capture()
+                self.photo_callback(img, 15000)  # 展示 15s 覆盖分析+播报, 之后服务器表情接管
+            except TypeError:
+                self.photo_callback(img)  # 兼容只收图的老回调
             except Exception as e:
-                print(f"[app] 补光后重拍失败: {e}")
-        try:
-            if self.photo_callback:
-                try:
-                    self.photo_callback(img, 15000)  # 展示 15s 覆盖分析+播报
-                except TypeError:
-                    self.photo_callback(img)
-                except Exception as e:
-                    print(f"[app] 照片展示回调异常: {e}")
-            return self.vision.explain(question, jpeg)
-        finally:
-            if lit:
-                self._light(False)
-
-    def _light(self, enabled) -> dict:
-        setter = self.config.get("light_setter")
-        if setter is None:
-            raise RuntimeError("摄像头不支持补光灯控制")
-        setter(bool(enabled))
-        status = self.config.get("light_status")
-        return status() if status else {}
-
-    def mcp_set_light(self, enabled) -> str:
-        """self.camera.set_light: 打开/关闭补光灯并回报实际状态。
-
-        这颗摄像头的补光灯是复用 UVC 的 gain 控制，只有摄像头正在出流时才
-        会立刻生效；所以启用前先确保有一帧在跑，避免"开了不亮、过一会儿才亮"。
-        """
-        if enabled and self.vision is not None and self.vision.camera_available:
-            try:
-                self.vision.capture()
-            except Exception as e:
-                print(f"[app] 开灯前启动摄像头失败: {e}")
-        status = self._light(enabled)
-        state = status.get("enabled")
-        if state is None:
-            raise RuntimeError(status.get("error") or "无法确认补光灯状态")
-        return f"补光灯已{'打开' if state else '关闭'}"
-
-    @staticmethod
-    def _is_dark(img) -> bool:
-        try:
-            small = img.convert("L").resize((32, 24))
-            pixels = list(small.getdata())
-            return sum(pixels) / len(pixels) < 45
-        except Exception:
-            return False
-
-    def _auto_light(self, img) -> bool:
-        """Only light the scene when it is actually dark and the lamp is off."""
-        setter = self.config.get("light_setter")
-        status_getter = self.config.get("light_status")
-        if setter is None or not self._is_dark(img):
-            return False
-        try:
-            if status_getter:
-                current = status_getter()
-                if not current.get("supported") or current.get("enabled"):
-                    return False
-            setter(True)
-            time.sleep(0.45)
-            print("[app] 环境偏暗，已临时开补光灯")
-            return True
-        except Exception as e:
-            print(f"[app] 开补光灯失败: {e}")
-            return False
+                print(f"[app] 照片展示回调异常: {e}")
+        return self.vision.explain(question, jpeg)
 
     def mcp_preview_photo(self) -> str:
         """self.camera.preview: 拍照并展示到屏幕 (不做 AI 分析)"""

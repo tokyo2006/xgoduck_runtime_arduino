@@ -49,6 +49,7 @@ def validate_settings(values):
 class ForwardAvoidance:
     def __init__(self, monitor, *, settings=None, settings_path=None, clock=time.monotonic):
         self.monitor, self.clock = monitor, clock
+        self.settings_path = Path(settings_path) if settings_path is not None else None
         self.settings = copy.deepcopy(DEFAULTS)
         self.config_error = ''
         try:
@@ -171,6 +172,26 @@ class ForwardAvoidance:
                     stop_distance_mm=stop, slow_distance_mm=slow, blocking_reason=reason,
                     roi_rows=list(self.settings['rows']), roi_columns=list(self.settings['columns']),
                     stop_count=self.stop_count, last_stop=dict(self.last_stop) if self.last_stop else None)
+
+    def set_enabled(self, enabled):
+        """开关避障并把选择持久化到板端配置文件。"""
+        if type(enabled) is not bool:
+            raise ValueError('enabled must be boolean')
+        if self.config_error:
+            raise ValueError(self.config_error)
+        if self.settings['enabled'] != enabled:
+            updated = dict(self.settings, enabled=enabled)
+            if self.settings_path is not None:
+                pending = self.settings_path.with_suffix('.tmp')
+                self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    pending.write_text(json.dumps(updated, indent=2) + '\n')
+                    pending.replace(self.settings_path)
+                finally:
+                    pending.unlink(missing_ok=True)
+            with self.lock:
+                self.settings = updated
+        return {'enabled': enabled}
 
     def status(self):
         with self.lock:

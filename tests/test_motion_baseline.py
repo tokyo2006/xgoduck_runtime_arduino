@@ -1,5 +1,6 @@
 """Exercise the pinned upstream motion stack through the AI boundary without physical I/O."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
@@ -7,6 +8,7 @@ import math
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'python'))
 import controller
 import wire
 from motion_access import MotionAccess
-from rl_core import DEFAULT_DEG
+from rl_core import DEFAULT_DEG, MOTOR_IDS
 
 
 def method_sha256(node):
@@ -40,6 +42,13 @@ class BaselineTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), expected)
         source = (ROOT / 'sketch/sketch.ino').read_text()
+        for overlay in (manifest['sketch']['id_protection_overlays']
+                        + manifest['sketch']['servo_reply_diagnostic_overlays']
+                        + manifest['sketch']['reliable_transport_overlays']
+                        + manifest['imu_recovery_overlay']['sketch_overlays']
+                        + manifest['sketch']['sitting_calibration_overlays']):
+            self.assertEqual(source.count(overlay['integrated']), 1)
+            source = source.replace(overlay['integrated'], overlay['upstream'])
         for line in manifest['sketch']['optional_overlay']:
             self.assertEqual(source.count(line), 1)
             source = source.replace(line+'\n', '')
@@ -55,6 +64,9 @@ class BaselineTest(unittest.TestCase):
         for overlay in manifest['sketch'].get('transport_overlays', []):
             self.assertEqual(source.count(overlay['integrated']), 1)
             source = source.replace(overlay['integrated'], overlay['upstream'])
+        display = manifest['sketch']['startup_display_overlay']
+        self.assertEqual(source.count(display['integrated']), 1)
+        source = source.replace(display['integrated'], display['upstream'])
         for overlay in manifest['mcu_compatibility']['battery_overlays']:
             self.assertEqual(source.count(overlay['integrated']), 1)
             source = source.replace(overlay['integrated'], overlay['upstream'])
@@ -66,8 +78,12 @@ class BaselineTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(),
                                  manifest['source']['sha256'][name])
-        for name, overlays in manifest.get('speech_mouth_overlay', {}).get('source_overlays', {}).items():
-            with self.subTest(mouth_overlay=name):
+        source_overlays = {}
+        for group in ('speech_mouth_overlay', 'default_pose_overlay', 'imu_recovery_overlay'):
+            for name, overlays in manifest[group]['source_overlays'].items():
+                source_overlays.setdefault(name, []).extend(overlays)
+        for name, overlays in source_overlays.items():
+            with self.subTest(source_overlay=name):
                 source = (ROOT / name).read_text()
                 for overlay in overlays:
                     self.assertEqual(source.count(overlay['integrated']), 1)
@@ -93,13 +109,20 @@ class BaselineTest(unittest.TestCase):
         source = (ROOT / 'sketch/sketch.ino').read_text()
         start = source.index('static void controlTask(')
         task = source[start:source.index('\nstatic void reportTask(', start)]
+        for overlay in (provenance['sketch']['servo_reply_diagnostic_overlays']
+                        + provenance['sketch']['reliable_transport_overlays']
+                        + provenance['imu_recovery_overlay']['sketch_overlays']
+                        + provenance['sketch']['sitting_calibration_overlays']):
+            if overlay.get('control_task'):
+                self.assertEqual(task.count(overlay['integrated']), 1)
+                task = task.replace(overlay['integrated'], overlay['upstream'])
         servo_test_overlays = [o for o in provenance['sketch']['servo_test_overlays'] if o.get('control_task')]
         for overlay in servo_test_overlays + manifest['gain_call_overlays'] + manifest['battery_overlays']:
             self.assertEqual(task.count(overlay['integrated']), overlay.get('count', 1))
             task = task.replace(overlay['integrated'], overlay['upstream'])
         self.assertEqual(hashlib.sha256(task.encode()).hexdigest(), manifest['normal_control_task_sha256'])
 
-    def make_motion(self, enabled, synchronized_clock=False):
+    def make_motion(self, enabled, synchronized_clock=False, *, mask=wire.ALL_MASK):
         self.now, self.seq = 20., 0
         if synchronized_clock:
             timer = patch('controller.time.monotonic', side_effect=lambda: self.now)
@@ -107,15 +130,19 @@ class BaselineTest(unittest.TestCase):
             self.addCleanup(timer.stop)
         self.c = controller.Controller(Mock())  # Actual five ONNX sessions.
         self.access = MotionAccess(self.c, clock=lambda: self.now)
-        self.feedback(enabled)
+        self.feedback(enabled, mask=mask)
         self.access.heartbeat(101)
 
-    def feedback(self, enabled=True):
+    def feedback(self, enabled=True, *, mask=wire.ALL_MASK, servo_debug=False,
+                 command_seq=None, command_age_us=0, targets=DEFAULT_DEG,
+                 angles=DEFAULT_DEG, sample_us=None, imu_ok=True):
         self.seq += 1
-        sample = self.seq * 10000
-        raw = wire.STATE.pack(b'DQS1', 1, 3 if enabled else 1, wire.ALL_MASK,
-            self.seq, sample, sample, self.c.seq, 0, 10000, 500, 0, 0, 0,
-            0, 0, -16384, 0, 0, 0, *DEFAULT_DEG, *([0.] * 15), *DEFAULT_DEG)
+        sample = self.seq * 10000 if sample_us is None else sample_us
+        flags = int(imu_ok) | (2 if enabled else 0) | (16 if servo_debug else 0)
+        raw = wire.STATE.pack(b'DQS1', 1, flags, mask,
+            self.seq, sample, sample, self.c.seq if command_seq is None else command_seq,
+            command_age_us, 10000, 500, 0, 0, 0,
+            0, 0, -16384, 0, 0, 0, *angles, *([0.] * 15), *targets)
         self.c.receive(raw)
 
     def battery_tick(self, millivolts, *, enabled=True, elapsed=.125):
@@ -123,6 +150,112 @@ class BaselineTest(unittest.TestCase):
         self.feedback(enabled)
         self.c.receive_diagnostics(wire.DIAGNOSTIC_V2.pack(b'DQD2', *([0] * 16), millivolts))
         self.c.step()
+        if self.c.action_preparation:
+            self.c._keep_warm_idle()
+
+    def test_servo_test_start_probes_target_missing_from_latest_frame(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        self.c.set_mode('servo_debug')
+        self.feedback(enabled=False, mask=0, servo_debug=True)
+        target_id = 12
+        def notify(name, payload):
+            self.assertEqual(name, 'duck_servo')
+            _, op, sid, _, _, _, _, session = wire.SERVO.unpack(payload)
+            self.assertEqual((op, sid), (wire.SERVO_TEST_START, target_id))
+            self.c.receive_servo_reply(wire.SERVO_REPLY.pack(b'DQS3', op, sid, 1, 0, 2033, session, 0, 0))
+        self.c.bridge.notify.side_effect = notify
+        started = self.c.servo_test('start', target_id)
+        self.assertEqual(started['raw_pos'], 2033)
+        with self.assertRaisesRegex(ValueError, 'No servo replied'):
+            self.c.servo_test('move', target_id, started['session'], 2)
+
+    def test_servo_test_stop_cancels_pending_move_and_requires_matching_torque_readback(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        self.c.set_mode('servo_debug')
+        self.feedback(enabled=False, servo_debug=True)
+        target_id, session = 12, 42
+        self.c.guarded_servo_test = (target_id, session)
+        move_sent = Event()
+        torque_off = False
+
+        def notify(name, payload):
+            self.assertEqual(name, 'duck_servo')
+            _, op, sid, _, _, _, _, sid_session = wire.SERVO.unpack(payload)
+            self.assertEqual((sid, sid_session), (target_id, session))
+            if op == wire.SERVO_TEST_MOVE:
+                move_sent.set()
+                return
+            self.assertEqual(op, wire.SERVO_TEST_STOP)
+            self.c.receive_servo_reply(wire.SERVO_REPLY.pack(b'DQS3', op, sid, 1, 1, 0, session + 1, 0, 0))
+            self.assertFalse(self.c.servo_reply_event.is_set())
+            self.c.receive_servo_reply(wire.SERVO_REPLY.pack(b'DQS3', op, sid, 1, torque_off, 0, session, 0, 0))
+
+        self.c.bridge.notify.side_effect = notify
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            move = worker.submit(self.c.servo_test, 'move', target_id, session, 30)
+            self.assertTrue(move_sent.wait(1))
+            with self.assertRaisesRegex(ValueError, 'did not confirm that torque is off'):
+                self.c.servo_test('stop', target_id, session)
+            with self.assertRaisesRegex(ValueError, 'angle update cancelled'):
+                move.result(timeout=1)
+        torque_off = True
+        reply = self.c.servo_test('stop', target_id, session)
+        self.assertTrue(reply['torque_off'])
+        self.assertIsNone(self.c.guarded_servo_test)
+
+    def test_calibration_pose_uses_hold_and_disarms_when_its_heartbeat_expires(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        self.access.web_mode('calibrate')
+        self.c.cal_done[2] = True
+        self.c.bridge.notify.reset_mock()
+        self.assertEqual(self.access.start_calibration_pose(), {'mode': 'hold'})
+        cal_frames = [wire.CAL.unpack(call.args[1])[2]
+                      for call in self.c.bridge.notify.call_args_list if call.args[0] == 'duck_cal']
+        self.assertEqual(cal_frames, [wire.CAL_EXIT])
+        self.assertFalse(any(self.c.cal_done))
+        self.c.step()
+        self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.ARM)
+        self.feedback()
+        self.c.step()
+        target = wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])
+        self.assertEqual(target[4], wire.HOLD)
+        self.assertEqual(list(target[7:]), self.c.policy.default_deg)
+        targets_by_id = dict(zip(MOTOR_IDS, target[7:]))
+        self.assertEqual([targets_by_id[sid] for sid in (13, 14, 23, 24)],
+                         [-2.0, 20.0, 2.0, -20.0])
+        self.now += 1.5
+        self.feedback()
+        self.assertEqual(self.access.renew_calibration_pose(), {'ok': True})
+        self.now += 1.75
+        self.feedback()
+        self.access.tick()
+        self.assertEqual(self.c.mode, 'hold')
+        self.now += .5
+        self.feedback()
+        with self.assertRaisesRegex(ValueError, 'test has ended'):
+            self.access.renew_calibration_pose()
+        self.access.tick()
+        self.assertEqual(self.c.mode, 'shadow')
+        self.c.step()
+        self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.DISARM)
+
+    def test_calibration_pose_needs_full_feedback_and_manual_hold_drops_its_lease(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        self.access.web_mode('calibrate')
+        self.feedback(enabled=False, mask=wire.ALL_MASK & ~(1 << 2))
+        with self.assertRaisesRegex(ValueError, 'All 15 servos'):
+            self.access.start_calibration_pose()
+        self.assertEqual(self.c.mode, 'calibrate')
+        self.feedback(enabled=False)
+        self.access.start_calibration_pose()
+        self.feedback()
+        self.access.web_mode('hold')
+        self.now += 3.
+        self.feedback()
+        self.access.tick()
+        self.assertEqual(self.c.mode, 'hold')
+        with self.assertRaisesRegex(ValueError, 'test has ended'):
+            self.access.renew_calibration_pose()
 
     def test_feedback_pause_preserves_torque_and_resumes_original_mode(self):
         self.make_motion(enabled=True, synchronized_clock=True)
@@ -149,7 +282,70 @@ class BaselineTest(unittest.TestCase):
                 self.assertFalse(self.c.fault_hold)
                 self.assertEqual(self.c.last_error, '')
                 self.assertEqual(self.c.twist, [0., 0., 0.])
+                self.assertIn('ignored', self.c.command(twist=[.1, 0., 0.]))
+                self.c.command(twist=[0., 0., 0.])
                 self.assertEqual(self.c.command(twist=[.1, 0., 0.]), {'ok': True})
+
+    def test_live_feedback_with_a_frozen_command_echo_only_sends_retained_targets(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('policy')
+        self.c.command(twist=[.1, 0., 0.])
+        self.c.step()
+        accepted = self.c.seq
+        targets = [17.] * 15
+        for tick in range(1, 43):
+            self.now += .025
+            self.feedback(command_seq=accepted, command_age_us=tick * 25000, targets=targets)
+            self.c.step()
+            if tick == 8:
+                self.c.bridge.notify.reset_mock()
+        self.assertEqual(self.c.bridge_stall(), 'command')
+        self.assertTrue(self.c.fault_hold)
+        self.assertEqual(self.c.twist, [0.] * 3)
+        self.assertGreater(self.c.bridge.notify.call_count, 1)
+        for call in self.c.bridge.notify.call_args_list:
+            packet = wire.COMMAND.unpack(call.args[1])
+            self.assertEqual(packet[4], wire.HOLD)
+            self.assertEqual(packet[7:], tuple(targets))
+
+        self.feedback(command_seq=accepted)  # A fresh state alone is insufficient.
+        self.c.step()
+        self.assertEqual(self.c.status()['bridge_recovery'], 'command')
+        self.feedback(command_seq=self.c.seq, targets=targets)
+        self.c.step()
+        self.c.step()
+        self.assertIsNone(self.c.status()['bridge_recovery'])
+        self.assertFalse(self.c.fault_hold)
+        self.assertEqual(self.c.mode, 'policy')
+        self.assertEqual(self.c.twist, [0.] * 3)
+
+    def test_soft_reconnect_never_arms_after_the_mcu_unloaded(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('hold')
+        self.c.step()
+        self.now += 1.01
+        self.assertEqual(self.c.bridge_stall(), 'feedback')
+        self.c.bridge.notify.reset_mock()
+        self.c.step()
+        self.c.bridge.notify.assert_not_called()
+
+        self.feedback(enabled=False)
+        with self.assertRaisesRegex(ValueError, 'Bridge is reconnecting'):
+            self.c.set_mode('policy')
+        self.c.step()
+        self.feedback(enabled=False)
+        self.c.step()
+        self.assertIsNone(self.c.status()['bridge_recovery'])
+        self.assertEqual(self.c.mode, 'shadow')
+        self.assertEqual({wire.COMMAND.unpack(call.args[1])[4]
+                          for call in self.c.bridge.notify.call_args_list}, {wire.DISARM})
+
+    def test_no_command_stall_when_the_controller_is_not_transmitting(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        self.c.step()
+        self.now += 1.01
+        self.feedback(enabled=False, command_seq=0, command_age_us=0xffffffff)
+        self.assertIsNone(self.c.bridge_stall())
 
     def test_feedback_pause_preserves_sitting_and_cancels_queued_stand(self):
         self.make_motion(enabled=True, synchronized_clock=True)
@@ -183,44 +379,97 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(self.c.last_error, 'MCU released torque during the feedback pause')
         self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.DISARM)
 
+    def test_imu_reinitialization_keeps_torque_off_after_feedback_recovers(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('policy')
+        self.c.bridge.notify.reset_mock()
+        self.feedback(enabled=False, imu_ok=False)
+        self.c.step()
+        for _ in range(6):
+            self.now += .02
+            self.feedback(enabled=False)
+            self.c.step()
+        self.assertEqual(self.c.mode, 'shadow')
+        self.assertFalse(self.c.arm_pending)
+        commands = [wire.COMMAND.unpack(call.args[1])[4]
+                    for call in self.c.bridge.notify.call_args_list if call.args[0] == 'duck_command']
+        self.assertTrue(commands)
+        self.assertEqual(set(commands), {wire.DISARM})
+
     def test_battery_warns_once_then_disarms_and_requires_recovery(self):
         self.make_motion(enabled=True, synchronized_clock=True)
         self.c.set_mode('policy')
         self.c.battery_warning = Mock()
         with patch('controller.threading.Thread') as audio:
-            for _ in range(40):
+            for _ in range(41):
                 self.battery_tick(6000)
-            self.assertEqual(self.c.status()['battery'], dict(voltage_v=6.0, low=False, phase='normal'))
-            self.battery_tick(6001)
+            self.assertEqual(self.c.status()['battery'],
+                             dict(voltage_v=6.0, below_threshold=False, low=False, phase='normal'))
+            self.assertIsNone(self.c.battery_since)
+            for _ in range(8):
+                self.battery_tick(5900)
+            self.assertIsNotNone(self.c.battery_since)
+            self.battery_tick(6000)
             self.assertIsNone(self.c.battery_since)
             for _ in range(40):
-                self.battery_tick(6000)
-            self.assertEqual(self.c.battery_phase, 'normal')
-            self.battery_tick(6000)
+                self.battery_tick(5900)
+            self.assertEqual(self.c.status()['battery'],
+                             dict(voltage_v=5.9, below_threshold=True, low=False, phase='normal'))
+            self.battery_tick(5900)
             self.assertEqual(self.c.battery_phase, 'warning')
             audio.assert_called_once_with(target=self.c._play_battery_warning,
                                           args=(self.c.battery_warning_done,),
                                           name='battery-warning', daemon=True)
-            self.assertEqual(self.c.status()['battery'], dict(voltage_v=6.0, low=True, phase='warning'))
+            self.assertEqual(self.c.status()['battery'],
+                             dict(voltage_v=5.9, below_threshold=True, low=True, phase='warning'))
             with self.assertRaisesRegex(ValueError, 'Low battery'):
                 self.c.set_mode('hold')
             for _ in range(64):
-                self.battery_tick(6000)
+                self.battery_tick(5900)
             self.assertEqual(self.c.battery_phase, 'warning')
-            self.assertEqual(self.c.sitstand_phase, 'idle')
+            self.assertEqual(self.c.sitstand_phase, 'sit')
+            self.assertEqual(self.c.status()['active_model'], 'xgoduck_sitstand.onnx')
             self.c._play_battery_warning(self.c.battery_warning_done)
             self.c.battery_warning.assert_called_once_with()
-            self.battery_tick(6000)
+            self.battery_tick(5900)
             self.assertEqual(self.c.battery_phase, 'locked')
             self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.DISARM)
             for _ in range(20):
                 self.battery_tick(7500, enabled=False)
-            self.assertEqual(self.c.battery_phase, 'locked')
+            self.assertEqual(self.c.status()['battery'],
+                             dict(voltage_v=7.5, below_threshold=False, low=True, phase='locked'))
             for _ in range(17):
                 self.battery_tick(7600, enabled=False)
             self.assertEqual(self.c.battery_phase, 'normal')
             self.assertEqual(self.c.mode, 'off')
             audio.assert_called_once()
+
+    def test_short_warning_allows_sit_to_run_before_disarm(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('hold')
+        for _ in range(41):
+            self.battery_tick(5900)
+        self.assertTrue(self.c.battery_warning_done.is_set())
+        self.assertEqual(self.c.action_preparation['name'], 'sit')
+        for _ in range(10):
+            self.battery_tick(5900)
+        self.assertEqual(self.c.sitstand_phase, 'sit')
+        self.assertEqual(self.c._last_policy_file, 'xgoduck_sitstand.onnx')
+        for _ in range(8):
+            self.battery_tick(5900)
+        self.assertEqual(self.c.mode, 'off')
+        self.assertEqual(self.c.battery_phase, 'locked')
+
+    def test_feedback_lost_during_battery_sit_disarms_immediately(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('policy')
+        for _ in range(44):
+            self.battery_tick(5900)
+        self.assertEqual(self.c.sitstand_phase, 'sit')
+        self.now += .2
+        self.c.step()
+        self.assertEqual(self.c.mode, 'off')
+        self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.DISARM)
 
     def test_battery_disarms_if_warning_never_finishes(self):
         self.make_motion(enabled=True, synchronized_clock=True)
@@ -228,20 +477,21 @@ class BaselineTest(unittest.TestCase):
         self.c.battery_warning = Mock()
         with patch('controller.threading.Thread'):
             for _ in range(41):
-                self.battery_tick(6000)
+                self.battery_tick(5900)
             self.assertEqual(self.c.battery_phase, 'warning')
             self.assertFalse(self.c.battery_warning_done.is_set())
             for _ in range(int(controller.BATTERY_WARNING_TIMEOUT_S / .125)):
-                self.battery_tick(6000)
+                self.battery_tick(5900)
         self.assertEqual(self.c.battery_phase, 'locked')
         self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.DISARM)
 
     def test_battery_does_not_arm_unpowered_servos_and_ignores_missing_voltage(self):
         self.make_motion(enabled=False, synchronized_clock=True)
         self.c.receive_diagnostics(wire.DIAGNOSTIC.pack(b'DQD1', *([0] * 16)))
-        self.assertIsNone(self.c.status()['battery']['voltage_v'])
+        self.assertEqual(self.c.status()['battery'],
+                         dict(voltage_v=None, below_threshold=False, low=False, phase='normal'))
         for _ in range(41):
-            self.battery_tick(6000, enabled=False)
+            self.battery_tick(5900, enabled=False)
         self.assertEqual(self.c.battery_phase, 'locked')
         self.assertEqual(self.c.sitstand_phase, 'idle')
         self.assertTrue(self.c.bridge.notify.call_args_list)
@@ -260,6 +510,78 @@ class BaselineTest(unittest.TestCase):
         self.c.step()
         self.assertEqual(wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])[4], wire.POLICY)
         self.assertEqual(self.c.status()['active_model'], 'xgoduck_walk.onnx')
+
+    def test_stand_tolerates_fifteen_missed_feedback_frames_for_one_servo(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        index = controller.MOTOR_IDS.index(22)
+        missing_22 = wire.ALL_MASK ^ (1 << index)
+        missing_21_and_22 = missing_22 ^ (1 << controller.MOTOR_IDS.index(21))
+        start = self.now
+        for missed in range(1, 16):
+            self.now = start + missed / 100
+            self.feedback(enabled=False, mask=missing_22 if missed <= 8 else missing_21_and_22)
+            status = self.c.status()
+            self.assertNotIn(22, status['servo_ids'])
+            self.assertIn(22, status['motion_servo_ids'])
+            self.assertFalse(status['full_robot_ready'])
+        self.c.bridge.notify.assert_not_called()
+        self.assertEqual(self.access.start_action(kind='stand', session=101)['status'], 'accepted')
+        self.c.step()
+        command = wire.COMMAND.unpack(self.c.bridge.notify.call_args.args[1])
+        self.assertEqual(command[4], wire.ARM)
+        self.assertAlmostEqual(command[7 + index], DEFAULT_DEG[index])
+
+        self.now = start + .16
+        self.feedback(enabled=True, mask=missing_21_and_22)
+        status = self.c.status()
+        self.assertIn(21, status['motion_servo_ids'])
+        with self.assertRaisesRegex(ValueError, '22 号舵机'):
+            self.access._require_feedback(status)
+
+        self.now += .01
+        angles = list(DEFAULT_DEG)
+        angles[index] = 12.5
+        self.feedback(enabled=True, mask=wire.ALL_MASK, angles=angles)
+        status = self.c.status()
+        self.assertEqual(status['angles'][index], 12.5)
+        self.assertTrue(status['full_robot_ready'])
+        self.assertIn(22, status['motion_servo_ids'])
+
+    def test_motion_feedback_window_expires_on_time_gap_or_mcu_restart(self):
+        mask = wire.ALL_MASK ^ (1 << controller.MOTOR_IDS.index(22))
+        self.make_motion(enabled=False, synchronized_clock=True, mask=mask)
+        self.assertNotIn(22, self.c.status()['motion_servo_ids'])
+
+        self.now += .01
+        self.feedback(enabled=False)
+        self.now += .10
+        self.feedback(enabled=False, mask=mask)
+        self.assertIn(22, self.c.status()['motion_servo_ids'])
+        self.now += .051
+        self.assertNotIn(22, self.c.status()['motion_servo_ids'])
+
+        self.now += .01
+        self.feedback(enabled=False, sample_us=100_000)
+        self.now += .01
+        self.feedback(enabled=False, mask=mask, sample_us=250_001)
+        self.assertNotIn(22, self.c.status()['motion_servo_ids'])
+
+        self.now += .01
+        self.feedback(enabled=False, sample_us=260_000)
+        self.seq += 15  # Dropped Bridge packets still count toward the frame window.
+        self.now += .12
+        self.feedback(enabled=False, mask=mask, sample_us=380_000)
+        self.assertNotIn(22, self.c.status()['motion_servo_ids'])
+
+        self.now += .01
+        self.feedback(enabled=False, sample_us=390_000)
+        self.now += .01
+        self.feedback(enabled=False, mask=mask, sample_us=400_000)
+        self.assertIn(22, self.c.status()['motion_servo_ids'])
+        self.seq -= 2  # The new stream can reuse a sequence and timestamp.
+        self.now += .01
+        self.feedback(enabled=False, mask=mask, sample_us=390_000)
+        self.assertNotIn(22, self.c.status()['motion_servo_ids'])
 
     def test_ten_second_voice_move_uses_walk_and_stops_inputs_on_deadline(self):
         # Advance the controller's input timeout and the voice lease together.
@@ -335,7 +657,7 @@ class BaselineTest(unittest.TestCase):
         encoder_center = self.c.status()['encoder_center']
         self.c.set_roller_mode(True)
         self.assertEqual(self.c.policy.file, 'xgoduck_roller.onnx')
-        self.assertEqual(self.c.policy.action_scale, .8)
+        self.assertEqual(self.c.policy.action_scale, .6)
         self.assertNotEqual(self.c.policy.default_deg, DEFAULT_DEG)
         self.c.set_roller_mode(False)
         self.assertEqual(self.c.policy.default_deg, DEFAULT_DEG)
@@ -385,12 +707,69 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(self.c.status()['active_model'], 'xgoduck_sitstand.onnx')
         self.assertEqual(self.c.sitstand_phase, 'sit')
         self.access.web_sitstand('stand')
-        self.finish_preparation()
-        self.now += 1.01
+        policy = self.c.sitstand_policy
+        with patch.object(policy, 'infer', wraps=policy.infer) as infer, \
+                patch.object(policy, 'action_to_deg', wraps=policy.action_to_deg) as target, \
+                patch.object(policy, 'reset_action_filter', wraps=policy.reset_action_filter) as reset:
+            self.finish_preparation()
+            self.assertEqual(infer.call_args.kwargs, {'action_alphas': (0.2, 0.2)})
+            self.assertEqual(target.call_args.kwargs, {'action_scale': 1.1})
+            reset.assert_not_called()
+        deadline = self.c.sitstand_until
+        self.assertAlmostEqual(deadline - self.now, 1.2)
+        self.now = deadline - .01
+        self.feedback()
+        self.c.step()
+        self.assertEqual(self.c.sitstand_phase, 'stand')
+        self.now = deadline + .01
         self.feedback()
         self.c.step()
         self.assertEqual(self.c.sitstand_phase, 'idle')
         self.assertEqual(self.c.status()['active_model'], 'xgoduck_walk.onnx')
+
+    def test_fall_debounce_uses_separate_pitch_and_roll_thresholds(self):
+        upright = [0.0, 0.0, -1.0]
+        for axis, threshold in ((0, 55.0), (1, 35.0)):
+            for sign in (-1, 1):
+                with self.subTest(axis=axis, sign=sign):
+                    recovery = controller.Recovery()
+                    gravity = upright.copy()
+                    gravity[axis] = sign * math.tan(math.radians(threshold - 1))
+                    for frame in range(8):
+                        self.assertFalse(recovery.update(gravity, frame * .02))
+                    gravity[axis] = sign * math.tan(math.radians(threshold + 1))
+                    for frame in range(7):
+                        self.assertFalse(recovery.update(gravity, frame * .02))
+                    self.assertFalse(recovery.update(gravity, .14, valid=False))
+                    for frame in range(7):
+                        self.assertFalse(recovery.update(gravity, .16 + frame * .02))
+                    self.assertTrue(recovery.update(gravity, .30))
+                    self.assertEqual(recovery.phase, 'getup')
+                    for frame in range(49):
+                        self.assertFalse(recovery.update(upright, .32 + frame * .02))
+                    self.assertTrue(recovery.update(upright, 1.30))
+                    self.assertEqual(recovery.phase, 'walk')
+
+    def test_sitstand_fall_runs_getup_model_on_detection_frame(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('policy')
+        self.c.step()
+        self.access.web_sitstand('sit')
+        self.finish_preparation()
+        self.assertEqual(self.c.sitstand_phase, 'sit')
+        policy = self.c.getup_policy
+        with patch.object(policy, 'infer', wraps=policy.infer) as infer:
+            for frame in range(8):
+                self.now += .02
+                self.feedback()
+                self.c.filtered['grav'] = [0.0, -math.sin(math.radians(36)), -math.cos(math.radians(36))]
+                self.c.step()
+                if frame < 7:
+                    infer.assert_not_called()
+            infer.assert_called_once()
+        self.assertEqual(self.c.sitstand_phase, 'idle')
+        self.assertEqual(self.c.recovery.phase, 'getup')
+        self.assertEqual(self.c.status()['active_model'], 'xgoduck_getup.onnx')
 
     def test_heading_hold_reaches_both_walking_policies(self):
         self.make_motion(enabled=True, synchronized_clock=True)
@@ -425,6 +804,9 @@ class BaselineTest(unittest.TestCase):
             self.assertEqual(self.c.twist, [0., 0., 0.])
             self.c.step()
             self.assertEqual(self.c.status()['active_model'], f'xgoduck_ballkick_{side}.onnx')
+            kick = self.c.status()[side + '_kick']
+            self.assertEqual((kick['action_alpha'], kick['action_alpha_head'], kick['action_scale']),
+                             (0.2, 0.2, 1.0))
             self.now += .41
             self.feedback()
             self.c.step()

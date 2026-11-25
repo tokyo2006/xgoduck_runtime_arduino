@@ -1,7 +1,7 @@
 """Keep legacy software-center files without applying them to hardware centers.
 
-The stable web/sketch calibrates each servo itself. A robot with nondefault
-software zeros must complete that workflow before the App enables motion.
+The web and sketch calibrate hardware centers. A robot with nondefault
+software zeros must calibrate all servos before the App enables motion.
 Standing IMU calibration uses the upstream offset workflow and the App's
 persistent data directory.
 """
@@ -79,8 +79,8 @@ class AppController(Controller):
 
     def _center_message(self):
         remaining = [sid for sid in MOTOR_IDS if sid not in self._centered_ids]
-        return ('旧版软件零位不能直接用于当前硬件中点协议。请先在 9527 校准页将各关节'
-                '手动摆到机械中点，再逐个点击 Set center & hold；尚未完成的 ID：'
+        return ('旧版软件零位不能直接用于当前硬件中点协议。请在 9527 的标定页按参考图'
+                '完成 15 个舵机的统一标定；尚未完成的 ID：'
                 + ', '.join(map(str, remaining)) + '。原零位文件已保留，不会自动套用。')
 
     def set_mode(self, mode):
@@ -137,8 +137,8 @@ class AppController(Controller):
                 raise ValueError(self._center_message())
             return super().set_sitstand(action)
 
-    def _remember_center(self, sid):
-        centered = self._centered_ids | {sid}
+    def _remember_centers(self, ids):
+        centered = self._centered_ids.union(ids)
         self._center_path.parent.mkdir(parents=True, exist_ok=True)
         marker = dict(version=1, encoder_center=SERVO_CENTER_POS,
                       legacy_sha256=self._legacy_digest, centered_ids=sorted(centered))
@@ -156,13 +156,22 @@ class AppController(Controller):
         self._centered_ids = centered
         self._needs_centering = self._needs_centering and centered != frozenset(MOTOR_IDS)
 
+    def _record_centering(self, ids):
+        try:
+            self._remember_centers(ids)
+        except OSError as exc:
+            raise ValueError('舵机中点指令已执行，但校准记录保存失败；请检查板端存储后重新校准。') from exc
+
     def cal_center(self, index):
         with self._center_lock:
             reply = super().cal_center(index)
-            try:
-                self._remember_center(reply['id'])
-            except OSError as exc:
-                raise ValueError('舵机中点指令已执行，但校准记录保存失败；请检查板端存储后重新校准。') from exc
+            self._record_centering((reply['id'],))
+            return reply
+
+    def cal_sitting(self, positions):
+        with self._center_lock:
+            reply = super().cal_sitting(positions)
+            self._record_centering(MOTOR_IDS)
             return reply
 
     def servo_op(self, action, target_id=None, *args, **kwargs):
@@ -186,10 +195,7 @@ class AppController(Controller):
             reply = super().servo_op(action, target_id, *args, **kwargs)
             sid = reply.get('target_id')
             if action == 'reset_mid' and reply.get('ok') and sid in MOTOR_IDS:
-                try:
-                    self._remember_center(sid)
-                except OSError as exc:
-                    raise ValueError('舵机中点指令已执行，但校准记录保存失败；请检查板端存储后重新校准。') from exc
+                self._record_centering((sid,))
             return reply
 
     def attach_forward_avoidance(self, guard):
@@ -203,36 +209,41 @@ class AppController(Controller):
 
     def _stop_forward_locked(self, decision):
         self.forward_avoidance.stopped(self.twist[0], self.input_source, decision)
+        self._finish_roller_glide_locked('obstacle')
         self._forward_release.add(self.input_source)
         self.twist[0] = 0.
         self.generation += 1  # Drop an obsolete positive action still in ONNX.
 
-    def command(self, twist=None, head=None, mouth=None, source='web'):
+    def command(self, twist=None, head=None, mouth=None, source='web', roller_release=False):
         with self.lock:
-            result = super().command(twist, head, mouth, source)
+            result = super().command(twist, head, mouth, source, roller_release)
             if 'ignored' in result or twist is None or self.forward_avoidance is None:
                 return result
             # A held joystick/key must return to neutral before forward travel
             # can resume. Voice cancellation sends zero and retires its job.
-            if float(twist[0]) <= 0:
+            if float(twist[0]) <= 0 and not roller_release and not result.get('roller_gliding'):
                 self._forward_release.discard(source)
             elif self.mode == 'policy' and self.twist[0] > 0:
                 decision = self.forward_avoidance.preview(self.twist[0])
                 if source in self._forward_release:
+                    self._finish_roller_glide_locked('obstacle')
                     self.twist[0] = 0.
-                    return dict(result, forward_blocked=True,
+                    return dict(result, roller_gliding=False, forward_blocked=True,
                                 reason='前进已停止，请先松开方向键/摇杆，再重新发出前进指令。')
                 if not decision['forward_ready']:
                     self._stop_forward_locked(decision)
-                    return dict(result, forward_blocked=True, reason=decision['blocking_reason'])
+                    return dict(result, roller_gliding=False, forward_blocked=True, reason=decision['blocking_reason'])
             return result
 
     def step(self):
         with self.lock:
             self._confirm_arm_locked()
             guard = self.forward_avoidance
-            if guard is not None and self.mode == 'policy' and self.twist[0] > 0:
-                decision = guard.preview(self.twist[0])
+            forward_glide = (self._roller_pose is not None
+                             and self._roller_pose.phase == 'gliding'
+                             and self._roller_pose.forward_stride)
+            if guard is not None and self.mode == 'policy' and (self.twist[0] > 0 or forward_glide):
+                decision = guard.preview(max(self.twist[0], 0.1 if forward_glide else 0.0))
                 if not decision['forward_ready']:
                     self._stop_forward_locked(decision)
         # Do not hold the controller lock across ONNX or invert policy_lock.

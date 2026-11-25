@@ -13,7 +13,6 @@
 
 import os
 import sys
-from pathlib import Path
 import time
 import math
 import threading
@@ -23,11 +22,7 @@ from contextlib import nullcontext
 import numpy as np
 
 # ── 路径与常量 ────────────────────────────────────────
-_env_root = os.environ.get("LUWU_ROOT")
-if not _env_root or not Path(_env_root).exists():
-    # 容器重建后 /opt/luwu-os 不存在；随包自带的前端模型在 vendor/luwu_os 下
-    _env_root = str(Path(__file__).resolve().parents[2])
-LUWU_ROOT = _env_root
+LUWU_ROOT = os.environ.get("LUWU_ROOT", "/opt/luwu-os")
 MODEL_DIR = os.path.join(LUWU_ROOT, "model")
 MODEL_PATH = os.path.join(MODEL_DIR, "xiaolu_classmate.onnx")
 EN_MODEL_PATH = os.path.join(MODEL_DIR, "hi_luka_qwen.onnx")
@@ -37,7 +32,7 @@ SAMPLE_RATE = 16000
 EMBEDDING_WINDOW = 76
 EMBEDDING_STRIDE = 8
 # mel 谱图按帧独立计算：每帧 400 样本窗口、160 样本步长，模型不做末尾补零，
-# 最后不足一帧的 80 个样本不参与。据此可以只计算新增帧而不影响结果。
+# 最后不足一帧的 80 个样本不参与。据此可以只计算新增帧而结果不变。
 MEL_WINDOW = 400
 MEL_HOP = 160
 MEL_EDGE = 80
@@ -48,6 +43,7 @@ CLIP_SAMPLES = int(SAMPLE_RATE * CLIP_DURATION)
 STRIDE_SAMPLES = int(SAMPLE_RATE * STRIDE_DURATION)
 THRESHOLD = 0.1
 COOLDOWN_SEC = 1.5
+MAX_SCORING_AGE = .5
 
 
 class WakeWordManager:
@@ -56,7 +52,7 @@ class WakeWordManager:
     def __init__(self, on_wakeup=None, on_ready=None, model_path=None, threshold=None, device=None,
                  on_audio=None, input_transform=None, input_scale=None, stride_duration=None,
                  cooldown_sec=None, input_channels=1, input_latency=.32, shared_input=False,
-                 incremental_mel=None):
+                 detection_context=None, incremental_mel=None, *, threshold_for_context=None):
         """
         Args:
             on_wakeup: 检测到唤醒词后的回调
@@ -70,6 +66,9 @@ class WakeWordManager:
             stride_duration: 推理间隔秒数，默认 0.5；新模型可指定 0.08
             cooldown_sec: 触发间隔秒数，默认 1.5
             shared_input: 由聊天采集流通过 feed_pcm 提供单声道 PCM16
+            detection_context: 可选。返回当前检测上下文，None 时只更新窗口。
+                启用时命中后继续监听，并把检测上下文传给回调。
+            threshold_for_context: 可选。根据检测上下文和默认阈值返回本次阈值。
         """
         self._on_wakeup = on_wakeup
         self._on_ready = on_ready
@@ -83,9 +82,11 @@ class WakeWordManager:
             raise ValueError('wake input_latency must be 0.16–0.6 seconds')
         self._input_channels, self._input_latency = input_channels, input_latency
         self._capture_stats = dict(callbacks=0, input_overflows=0, queue_drops=0,
-                                   stale_blocks=0, discontinuities=0, input_latency_ms=None)
+                                   stale_blocks=0, catchup_blocks=0, discontinuities=0,
+                                   input_latency_ms=None)
         self._shared_input = shared_input
-        self._speaking_mode = False  # 播报期间降低推理频率，避免 CPU 抢占导致检测滞后
+        self._detection_context = detection_context
+        self._threshold_for_context = threshold_for_context
         self._feed_queue = None
         self._on_audio = on_audio
         self._input_transform = input_transform or (lambda samples: samples[:, 0] if samples.ndim == 2 else samples)
@@ -94,8 +95,6 @@ class WakeWordManager:
             raise ValueError('input_scale must be 1 or 32768')
         self._stride_duration = STRIDE_DURATION if stride_duration is None else stride_duration
         self._cooldown_sec = COOLDOWN_SEC if cooldown_sec is None else cooldown_sec
-        # 最近一次推理得分：音量闪避用它区分“本地人说话”和“喇叭自己的回音”
-        self.last_score = 0.0
         for name, value, low, high in (('stride_duration', self._stride_duration, .04, .5),
                                       ('cooldown_sec', self._cooldown_sec, 1., 5.)):
             if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -106,8 +105,7 @@ class WakeWordManager:
         # mel windows; changed context/normalization always runs the real graph.
         self._embedding_cache = {} if self._input_scale == 1. else None
         self._embedding_cache_hits = self._embedding_cache_misses = 0
-        # 增量 mel 环形缓冲：每次只对新增音频算 mel 帧（实测与整段重算一致，
-        # 偏差 <1e-5），省掉每次 32ms 的全窗口 mel 推理。
+        # 增量 mel：只对新增音频算 mel 帧（与整段重算一致），省掉每次 32ms 的全窗口推理。
         if incremental_mel is None:
             incremental_mel = os.environ.get('LUWU_WAKE_INCREMENTAL_MEL', '1') != '0'
         self._incremental_mel = bool(incremental_mel)
@@ -116,7 +114,6 @@ class WakeWordManager:
         self._mel_pending = np.zeros(0, dtype=np.float32)
         self._mel_frames = max(0, (CLIP_SAMPLES - MEL_WINDOW - MEL_EDGE) // MEL_HOP)
         self._mel_incremental_fallbacks = 0
-        self._ab_check = os.environ.get('LUWU_WAKE_AB', '0') == '1'
 
         self._running = False
         self._thread = None
@@ -148,8 +145,6 @@ class WakeWordManager:
             return True
 
         self._running = True
-        self._mel_ring = None
-        self._mel_pending = np.zeros(0, dtype=np.float32)
         self._thread = threading.Thread(
             target=self._listen_loop,
             name="wakeword_listener",
@@ -231,8 +226,9 @@ class WakeWordManager:
     def _compute_embeddings(self, mel: np.ndarray, first_index: int = 0) -> np.ndarray:
         """Sliding-window embeddings: (time_frames, 32) → (n_windows, 96)
 
-        缓存键用「mel 帧的全局序号」而不是字节内容：增量计算出的帧与整段重算
-        有 1e-5 级别的浮点差异，按字节比较会全部失效，按帧序号才能命中。
+        缓存键用“量化后的 mel 字节”：增量帧与整段重算有 1e-5 级差异，直接按
+        字节比较会全部失效；量化到 1e-3 后两者一致，而内容真的变了（滑动窗口
+        换了音频）时仍然不同，避免错误复用。
         """
         time_frames = mel.shape[0]
         n_windows = max(0, (time_frames - EMBEDDING_WINDOW) // EMBEDDING_STRIDE + 1)
@@ -246,11 +242,9 @@ class WakeWordManager:
             axis=0,
         )
         if self._embedding_cache is not None:
-            keys = [first_index + i * EMBEDDING_STRIDE for i in range(n_windows)]
+            keys = [np.round(window, 3).astype(np.float32).tobytes() for window in windows]
             missing = {key: window for key, window in zip(keys, windows)
                        if key not in self._embedding_cache}
-            for stale in [k for k in self._embedding_cache if k < first_index]:
-                self._embedding_cache.pop(stale, None)
             self._embedding_cache_hits += len(keys) - len(missing)
             self._embedding_cache_misses += len(missing)
             if missing:
@@ -259,9 +253,8 @@ class WakeWordManager:
                 for key, embedding in zip(missing, out.squeeze(axis=(1, 2))):
                     self._embedding_cache[key] = embedding.copy()
             embeddings = np.stack([self._embedding_cache[key] for key in keys])
-            if len(self._embedding_cache) > 64:
-                for stale in sorted(self._embedding_cache)[: len(self._embedding_cache) - 64]:
-                    self._embedding_cache.pop(stale, None)
+            while len(self._embedding_cache) > 64:
+                self._embedding_cache.pop(next(iter(self._embedding_cache)))
             return embeddings
         emb_out = self._model["emb_session"].run(
             None,
@@ -270,7 +263,7 @@ class WakeWordManager:
         return emb_out.squeeze(axis=(1, 2))
 
     def _predict(self, audio: np.ndarray) -> float:
-        """整段重算（回退路径），返回置信度。不写 embedding 缓存，避免污染增量路径。"""
+        """整段重算（回退路径），不写 embedding 缓存，避免污染增量路径。"""
         cache = self._embedding_cache
         self._embedding_cache = None
         try:
@@ -279,7 +272,6 @@ class WakeWordManager:
             self._embedding_cache = cache
 
     def _predict_from_mel(self, mel: np.ndarray, first_index: int = 0) -> float:
-        """用 mel 帧序列做 embedding + 分类"""
         embeddings = self._compute_embeddings(mel, first_index)
         if embeddings.shape[0] < MIN_EMBEDDINGS:
             return 0.0
@@ -289,7 +281,6 @@ class WakeWordManager:
         return float(outputs[0][0, 0])
 
     def _rebuild_mel(self, ring: np.ndarray) -> float:
-        """重建 mel 环形缓冲（启动、断流、回退时用）"""
         mel = self._compute_mel(ring)
         if mel.shape[0] > self._mel_frames:
             mel = mel[-self._mel_frames:]
@@ -301,8 +292,7 @@ class WakeWordManager:
         return self._predict_from_mel(self._mel_ring, 0)
 
     def _update_mel(self, ring: np.ndarray, new_audio: np.ndarray, rebase: bool) -> None:
-        """维护 mel 环形缓冲。每个 chunk 都必须调用（低推理频率时也不能丢音频，
-        否则 mel 序列会落后于真实时间，窗口错位后唤醒分会掉）。"""
+        """维护 mel 环形缓冲；每个 chunk 都要推进，否则序列会落后于真实时间。"""
         if (rebase or self._mel_ring is None or len(ring) < CLIP_SAMPLES
                 or len(new_audio) >= CLIP_SAMPLES):
             self._rebuild_mel(ring)
@@ -360,9 +350,8 @@ class WakeWordManager:
         audio_queue = deque(maxlen=max(4, math.ceil(CLIP_DURATION / queue_stride) + 2))
         stats = self._capture_stats
         sequence = 0
-        last_trigger = 0.0
+        last_trigger = -math.inf
         peak_score = 0.0
-        low_streak = 0
         chunk_count = 0
         last_diag = time.time()
         woke = False
@@ -382,8 +371,7 @@ class WakeWordManager:
             print(
                 f"[WakeWord] 监听参数: threshold={self._threshold} "
                 f"sample_rate={SAMPLE_RATE} window={CLIP_DURATION:.1f}s "
-                f"stride={self._stride_duration:g}s input_scale={self._input_scale:g} "
-                f"incremental_mel={self._incremental_mel}",
+                f"stride={self._stride_duration:g}s input_scale={self._input_scale:g}",
                 flush=True,
             )
 
@@ -416,16 +404,14 @@ class WakeWordManager:
                 ring = np.zeros(CLIP_SAMPLES, dtype=np.float32)
                 filled_samples = 0  # 已写入 ring 的真实音频样本数（warmup 防止零数据误触发）
 
-                for new_audio, reset in self._capture_chunks(audio_queue):
+                for new_audio, reset, fresh in self._capture_chunks(audio_queue):
                     if reset:
                         ring.fill(0)
                         filled_samples = 0
-                        low_streak = 0
-                        # 断流后 mel 环形缓冲必须作废：否则新音频的帧会拼到
-                        # 断流前的旧帧后面，窗口内容错乱，唤醒分会大幅下降。
+                        # 断流后 mel 环形缓冲必须作废，否则新旧音频的帧会拼在一起
                         self._mel_ring = None
                         self._mel_pending = np.zeros(0, dtype=np.float32)
-                    if self._on_audio is not None:
+                    if fresh and self._on_audio is not None:
                         try:
                             self._on_audio(new_audio)
                         except Exception:
@@ -440,14 +426,8 @@ class WakeWordManager:
                     now = time.time()
                     chunk_count += 1
 
-                    # mel 缓冲每次都要推进（即使本次不推理），否则帧序列会落后
                     if self._incremental_mel and filled_samples >= CLIP_SAMPLES:
                         self._update_mel(ring, new_audio, reset)
-
-                    # 播报期间每两帧推理一次：TTS 解码/播放会抢 CPU，
-                    # 全速推理会积压到 400ms，检测反而更慢。
-                    if self._speaking_mode and (chunk_count % 2):
-                        continue
 
                     # 预热保护：ring 未灌满 2 秒真实音频前不评分，避免零数据误触发
                     if filled_samples < CLIP_SAMPLES:
@@ -458,27 +438,23 @@ class WakeWordManager:
                             )
                         continue
 
+                    if not fresh:
+                        continue
+                    context = self._detection_context() if self._detection_context else None
+                    if self._detection_context is not None and context is None:
+                        continue
+                    threshold = self._threshold
+                    if context is not None and self._threshold_for_context is not None:
+                        threshold = self._threshold_for_context(context, threshold)
                     inference_start = time.perf_counter()
                     if self._incremental_mel:
-                        score = self._score_stream() if self._mel_ring is not None else self._rebuild_mel(ring)
+                        score = (self._score_stream() if self._mel_ring is not None
+                                 else self._rebuild_mel(ring))
                     else:
                         score = self._predict(ring)
                     inference_ms = (time.perf_counter() - inference_start) * 1000
-                    self.last_score = score
                     if not self._running:
                         break
-
-                    # 可选 A/B 校验（默认关闭，LUWU_WAKE_AB=1 打开）：
-                    # 高置信度窗口同时用整段重算验证增量结果是否一致。
-                    if (self._ab_check and self._incremental_mel and score >= 0.02
-                            and now - getattr(self, "_last_ab_at", 0.0) > 2.0):
-                        self._last_ab_at = now
-                        ref = self._predict(ring)
-                        print(
-                            f"[WakeWord] A/B 增量={score:.4f} 全量={ref:.4f} "
-                            f"差={abs(score - ref):.5f}",
-                            flush=True,
-                        )
 
                     if score > peak_score:
                         peak_score = score
@@ -490,39 +466,28 @@ class WakeWordManager:
                             f"score={score:.4f} peak={peak_score:.4f} audio_level={audio_level:.0f} "
                             f"inference_ms={inference_ms:.1f} "
                             f"overflows={stats['input_overflows']} queue_drops={stats['queue_drops']} "
-                            f"stale_blocks={stats['stale_blocks']} "
-                            f"disc={stats['discontinuities']} "
+                            f"stale_blocks={stats['stale_blocks']} catchup_blocks={stats['catchup_blocks']} "
                             f"latency_ms={stats['input_latency_ms']}",
                             flush=True,
                         )
                         peak_score = 0.0
                         last_diag = now
 
-                    # 两级触发：高分直接命中；擦边的分数（>= 阈值*0.72）
-                    # 需要连续两帧确认，避免单帧噪声误唤醒。
-                    trigger = False
-                    if now - last_trigger >= self._cooldown_sec:
-                        if score >= self._threshold:
-                            trigger = True
-                            low_streak = 0
-                        elif score >= self._threshold * 0.72:
-                            low_streak += 1
-                            if low_streak >= 2:
-                                trigger = True
-                                low_streak = 0
-                        else:
-                            low_streak = 0
-
-                    if trigger:
-                        last_trigger = now
+                    triggered_at = time.monotonic()
+                    if score >= threshold and triggered_at - last_trigger >= self._cooldown_sec:
+                        if self._detection_context is not None and self._detection_context() != context:
+                            continue
+                        last_trigger = triggered_at
                         print(
                             f"[WakeWord] 检测到唤醒词! "
                             f"置信度={score:.4f} "
-                            f"时间={time.strftime('%H:%M:%S')}",
+                            f"时间={time.strftime('%H:%M:%S')} threshold={threshold:.2f}",
                             flush=True,
                         )
-                        woke = True
-                        break
+                        if self._detection_context is None:
+                            woke = True
+                            break
+                        self._notify_wakeup(context)
 
         except Exception as e:
             print(f"[WakeWord] 监听异常: {e}", flush=True)
@@ -530,15 +495,15 @@ class WakeWordManager:
             self._feed_queue = None
             self._running = False
             print("[WakeWord] 监听线程退出", flush=True)
-        if woke and self._on_wakeup:
+        if woke:
+            self._notify_wakeup()
+
+    def _notify_wakeup(self, *args):
+        if self._on_wakeup:
             try:
-                self._on_wakeup()
+                self._on_wakeup(*args)
             except Exception as e:
                 print(f"[WakeWord] 唤醒回调失败: {e}", flush=True)
-        # 共享输入模式（AEC 全双工）：唤醒后立刻重建检测线程，
-        # 让播报期间也能喊唤醒词打断，而不是等到回待机才恢复。
-        if woke and self._shared_input and not self._running:
-            self.start()
 
     def feed_pcm(self, pcm, captured_at, overflows, sequence):
         """Accept an immutable mono frame from the codec worker."""
@@ -564,9 +529,16 @@ class WakeWordManager:
                 time.sleep(.02)
                 continue
             sequence, captured_at, overflows, samples = audio_queue.popleft()
-            if time.monotonic() - captured_at > .5:
-                stats['stale_blocks'] += 1
-                continue
+            age = time.monotonic() - captured_at
+            fresh = age <= MAX_SCORING_AGE
+            if not fresh:
+                if not self._shared_input or age > CLIP_DURATION:
+                    stats['stale_blocks'] += 1
+                    continue
+                # The shared codec delivers 60 ms frames after AEC. A slow
+                # inference can briefly put sequential frames behind; keep
+                # them as context so a transient delay doesn't force warmup.
+                stats['catchup_blocks'] += 1
             if ((previous_sequence is not None and sequence != previous_sequence + 1)
                     or overflows != previous_overflows):
                 pending = b""
@@ -577,8 +549,8 @@ class WakeWordManager:
                 pending += samples
                 while self._running and len(pending) >= stride_bytes:
                     chunk, pending = pending[:stride_bytes], pending[stride_bytes:]
-                    yield np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768, reset
+                    yield np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768, reset, fresh
                     reset = False
             else:
-                yield self._input_transform(samples.astype(np.float32)), reset
+                yield self._input_transform(samples.astype(np.float32)), reset, fresh
                 reset = False
