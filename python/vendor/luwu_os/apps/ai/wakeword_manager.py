@@ -94,6 +94,8 @@ class WakeWordManager:
             raise ValueError('input_scale must be 1 or 32768')
         self._stride_duration = STRIDE_DURATION if stride_duration is None else stride_duration
         self._cooldown_sec = COOLDOWN_SEC if cooldown_sec is None else cooldown_sec
+        # 最近一次推理得分：音量闪避用它区分“本地人说话”和“喇叭自己的回音”
+        self.last_score = 0.0
         for name, value, low, high in (('stride_duration', self._stride_duration, .04, .5),
                                       ('cooldown_sec', self._cooldown_sec, 1., 5.)):
             if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -462,6 +464,7 @@ class WakeWordManager:
                     else:
                         score = self._predict(ring)
                     inference_ms = (time.perf_counter() - inference_start) * 1000
+                    self.last_score = score
                     if not self._running:
                         break
 

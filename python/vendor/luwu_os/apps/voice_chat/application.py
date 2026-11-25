@@ -215,6 +215,8 @@ class Application:
         self.audio.output_observer = self.config.get('output_observer')
         self.audio.output_reset_observer = self.config.get('output_reset_observer')
         self.audio.on_audio_frame = self._on_capture_frame
+        if os.environ.get('LUWU_WAKE_DUCK', '1') != '0':
+            self.audio.on_local_speech = self._on_local_speech
         # 首次运行(无持久化状态)时以 config.enable_aec 为准 (缺省关闭), 之后小程序开关优先
         if not AEC_STATE_FILE.exists():
             self.aec_enabled = bool(self.config.get("enable_aec", False))
@@ -329,6 +331,33 @@ class Application:
         else:
             print("[app] 唤醒词模型不可用")
             self.wakeword = None
+
+    def _on_local_speech(self, far_seconds=0.0):
+        """播放中检测到本地人声：短暂压低喇叭，让唤醒词能穿透音乐。
+
+        两道门槛：
+        - 喇叭已经连续放音 >= 8 秒（音乐；TTS 回复通常更短，不会被误触发）
+        - 或者唤醒模型分数已明显高于“纯回音”水平（>= 0.05）
+        """
+        if self.state != DeviceState.SPEAKING:
+            return
+        duck = self.config.get('duck_output_volume')
+        if not duck:
+            return
+        score = float(getattr(self.wakeword, 'last_score', 0.0) or 0.0)
+        long_playback = float(far_seconds or 0.0) >= self.config.get('duck_min_far_seconds', 8.0)
+        if not long_playback and score < self.config.get('duck_min_score', 0.05):
+            return
+        try:
+            duck()
+        except Exception as exc:
+            print(f"[app] 音量闪避失败: {exc}", flush=True)
+        else:
+            print(
+                f"[app] 检测到本地说话(score={score:.3f}, 连续放音={far_seconds:.1f}s)，"
+                f"临时降低喇叭音量",
+                flush=True,
+            )
 
     def _wake_feed(self, pcm, captured_at=None, overflows=0, sequence=0):
         """把采集流喂给唤醒检测，并记录喂流统计（诊断用）。"""
@@ -755,6 +784,13 @@ class Application:
             return
         previous_state = self.state
         self.state = state
+        if state != DeviceState.SPEAKING:
+            unduck = self.config.get('unduck_output_volume')
+            if unduck:
+                try:
+                    unduck()
+                except Exception:
+                    pass
         if state != DeviceState.IDLE:
             self._pause_ambient()
             # 共享采集：唤醒喂流全程保留，切状态也不摘

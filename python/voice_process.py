@@ -217,6 +217,8 @@ class Runtime:
                        input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=1000, aec_ref_delay_ms=500),
             wakeword=wakeword, wake_phrase=wake_phrase,
             input_transform=capture_gain.pcm,
+            duck_output_volume=self.volume.duck,
+            unduck_output_volume=self.volume.unduck,
             output_transform=aec_playback_transform(self.volume, cfg['aec_output_headroom_db'],
                 lambda: (app.audio is not None and app.audio.aec_enabled
                          and app.audio._capture_enabled and app.audio.input_stream is not None)),

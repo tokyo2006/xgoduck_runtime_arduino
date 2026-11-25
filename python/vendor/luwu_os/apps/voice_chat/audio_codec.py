@@ -339,6 +339,14 @@ class AudioCodec:
         self._running = False
         self._capture_enabled = False  # 是否真正编码上送 (由状态机控制)
         self.wake_aec_active = False  # 本帧唤醒喂流是否经过 AEC (消费方据此选增益)
+        # 本地人声检测：播放中 AEC 输出能量相对基线突增 → 判定有人在说话，
+        # 用于触发喇叭音量闪避（音乐太响时唤醒词会被盖住）。
+        self.on_local_speech = None
+        self._speech_baseline = None
+        self._speech_hits = 0
+        self._speech_last_at = 0.0
+        self._far_since = None
+        self.far_active_seconds = 0.0
         self._capture_thread = None
         self._play_thread = None
         # 输出回调的解码 PCM 缓冲 (播放线程填充, 回调消费)
@@ -523,6 +531,68 @@ class AudioCodec:
     on_idle_audio = None   # Optional wake detector feed on the same input stream.
     wake_aec = False       # 仅播报期间对唤醒喂流做 AEC
 
+    # 实测音乐鼓点会让 AEC 残留周期性尖峰，2.2 倍/120ms 太松，会来回压音量。
+    SPEECH_RATIO = 5.0        # AEC 输出能量超过基线多少倍算人声
+    SPEECH_FLOOR = 900.0      # 绝对下限，避免底噪和轻音乐触发
+    SPEECH_FRAMES = 3         # 连续帧数（约 180ms）
+    SPEECH_COOLDOWN = 2.5     # 两次触发的最小间隔（秒）
+    SPEECH_DEBUG_INTERVAL = 1.0
+
+    def _speech_dbg(self, message: str) -> None:
+        if os.environ.get('LUWU_SPEECH_DEBUG', '1') != '1':
+            return
+        try:
+            print(f"[audio] {message}", flush=True)
+        except Exception:
+            pass
+
+    def _check_local_speech(self, pcm: bytes) -> None:
+        """播放期间检测本地说话，命中后回调 on_local_speech。"""
+        callback = self.on_local_speech
+        if callback is None:
+            return
+        try:
+            arr = np.frombuffer(pcm, dtype='<i2').astype(np.float32)
+            rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
+        except Exception:
+            return
+        baseline = self._speech_baseline
+        if baseline is None:
+            self._speech_baseline = rms
+            return
+        # 诊断：记录候选尖峰的真实数值，便于按实测调整门槛
+        now = time.monotonic()
+        if rms > max(baseline * 1.6, self.SPEECH_FLOOR * 0.5):
+            if now - getattr(self, '_speech_dbg_at', 0.0) >= self.SPEECH_DEBUG_INTERVAL:
+                self._speech_dbg_at = now
+                self._speech_dbg(
+                    f"检测候选 rms={rms:.0f} 基线={baseline:.0f} "
+                    f"倍数={rms / max(baseline, 1.0):.1f} far={self._far_rms:.0f} "
+                    f"放音={self.far_active_seconds:.1f}s"
+                )
+        # 只在“安静”帧更新基线，避免把人声学成背景
+        if rms < baseline * 1.6:
+            self._speech_baseline = baseline * 0.95 + rms * 0.05
+        if rms > max(baseline * self.SPEECH_RATIO, self.SPEECH_FLOOR):
+            self._speech_hits += 1
+        else:
+            self._speech_hits = 0
+        if self._speech_hits < self.SPEECH_FRAMES:
+            return
+        self._speech_hits = 0
+        if now - self._speech_last_at < self.SPEECH_COOLDOWN:
+            return
+        self._speech_last_at = now
+        try:
+            callback(self.far_active_seconds)
+        except TypeError:
+            try:
+                callback()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def _input_callback(self, indata, frames, t, status):
         """Copy one block and its far watermark; no AEC, resampling or file I/O."""
         started = time.monotonic()
@@ -587,6 +657,13 @@ class AudioCodec:
                 # 参考的 0.2~0.6 倍，人靠近说话更高）。
                 wake_pcm = pcm
                 far_active = self._far_rms > 400.0
+                if far_active:
+                    if self._far_since is None:
+                        self._far_since = time.monotonic()
+                    self.far_active_seconds = time.monotonic() - self._far_since
+                else:
+                    self._far_since = None
+                    self.far_active_seconds = 0.0
                 use_aec = self.aec.available and self.aec_enabled and (
                     capturing or far_active
                 )
@@ -607,7 +684,9 @@ class AudioCodec:
                     if far_active:
                         wake_pcm = aec_out
                         wake_aec_used = True
+                        self._check_local_speech(aec_out)
                 else:
+                    self._speech_baseline = None
                     try:
                         near = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
                         near_rms = float(np.sqrt(np.mean(near * near))) if near.size else 0.0
