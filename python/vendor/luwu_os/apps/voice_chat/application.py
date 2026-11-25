@@ -654,12 +654,17 @@ class Application:
             if not await protocol.send_abort_speaking(AbortReason.WAKE_WORD_DETECTED):
                 return
             if not await cue_ready:
+                print("[app] 打断后提示音未播完，放弃转倾听", flush=True)
                 return
             if self._closing or self._wake_buffer is not frames or not same_session():
+                print(f"[app] 打断后会话已变化，放弃转倾听 "
+                      f"(buffer_same={self._wake_buffer is frames}, "
+                      f"session_same={same_session()})", flush=True)
                 return
-            if not await protocol.send_start_listening(ListeningMode.AUTO_STOP, wait_published=True):
+            if not await protocol.send_start_listening(ListeningMode.AUTO_STOP):
+                print("[app] 打断后 send_start_listening 失败", flush=True)
                 return
-            await asyncio.sleep(.06)
+            await asyncio.sleep(.10)
             if self._closing or self._wake_buffer is not frames or not same_session():
                 return
             self.keep_listening = True

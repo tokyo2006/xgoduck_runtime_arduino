@@ -170,7 +170,8 @@ class MqttUdpProtocol:
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
         if s.get("username"):
             client.username_pw_set(s["username"], s.get("password", ""))
-        if port == 8883 or s.get("tls", True):
+        # 自建服务器走明文 1883；只有 8883 或显式 tls=true 才启用 TLS
+        if s.get("tls", port == 8883):
             client.tls_set(cert_reqs=ssl.CERT_NONE if s.get("tls_insecure") else ssl.CERT_REQUIRED)
             if s.get("tls_insecure"):
                 client.tls_insecure_set(True)
@@ -544,7 +545,7 @@ class MqttUdpProtocol:
         message = {"session_id": self.session_id, "type": "abort"}
         if reason == AbortReason.WAKE_WORD_DETECTED:
             message["reason"] = "wake_word_detected"
-        await self.send_text(json.dumps(message))
+        return await self.send_text(json.dumps(message))
 
     async def send_wake_word_detected(self, wake_word: str):
         await self.send_text(json.dumps({
