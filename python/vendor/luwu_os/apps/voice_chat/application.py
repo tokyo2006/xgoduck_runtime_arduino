@@ -665,7 +665,9 @@ class Application:
         """播报结束后若状态卡在 speaking，自动回待机。"""
         idle_since = None
         started = time.monotonic()
-        for _ in range(240):
+        # 点播一首歌就有 4~5 分钟，180 秒的硬上限会把正在播放的音乐掐断
+        # （实测 12:24:35 触发，歌曲还剩 1 分半）。只在真正没有音频时才回收状态。
+        for _ in range(1800):
             await asyncio.sleep(1)
             if self.state != DeviceState.SPEAKING:
                 return
@@ -683,7 +685,7 @@ class Application:
                 idle_since = idle_since or time.monotonic()
             # 工具调用（天气/搜索）可能超过 10 秒没有音频，给 20 秒余量。
             if (idle_since and time.monotonic() - idle_since >= 20) or (
-                time.monotonic() - started >= 180
+                time.monotonic() - started >= 1800
             ):
                 print("[app] speaking 状态卡死，自动回待机", flush=True)
                 self._back_to_idle()
