@@ -1,0 +1,111 @@
+# 上游同步策略（Fork Sync）
+
+本仓库是从上游 `LuwuDynamics/xgoduck_runtime_arduino` 的快照导入的，**与上游没有共同 git 历史**，
+所以不能用普通 `git merge`；而直接拷贝上游文件会覆盖我们自己的产品级修改。
+
+2026-11-26 同步 0.3.7 时就出过三次事故：
+
+| 被覆盖的东西 | 后果 |
+|---|---|
+| `voice_application.py` 写死 `wake-duck.wav` | 唤醒音从双声鸭叫变回项目自带的假鸭叫 |
+| `mqtt_udp_protocol.py` 的 TLS 判断 | 1883 端口也强制 TLS，网关拒绝握手，鸭子连不上服务器 |
+| `send_abort_speaking` 丢了 `return` | 唤醒打断后永远回 idle，音乐停了但无法继续对话 |
+
+所以同步必须走下面三道闸，缺一不可。
+
+## 三道闸
+
+1. **三向合并（基线 = 上游树）**
+   `provenance/upstream-sync.json` 记录上次同步到的上游 commit。
+   下一次合并时：base = 该 commit 的上游树，ours = 我们当前工作区，theirs = 新上游。
+   只有双方都改过的文件才会产生冲突，我们没碰过的文件直接取上游。
+
+2. **功能守卫（fork guards）**
+   `provenance/fork-guards.json` 把每个自定义功能写成一条可检查的断言（文件存在 / 包含关键标记）。
+   `tools/check-fork-guards.py` 全量检查，缺任何一条就失败，阻止"静默覆盖"。
+
+3. **测试 + 实机冒烟**
+   仓库测试全绿只代表代码没崩；唤醒、播放、动作必须上板验证。
+
+## 板端同步流程
+
+```bash
+cd ~/project/xgoduck_runtime_arduino
+python3 tools/sync-upstream.py                 # 1. 只报告差异，不改文件
+python3 tools/sync-upstream.py --apply         # 2. 应用 + 自动跑守卫和测试
+# 如有冲突：文件里会有 <<<<<<< 标记，逐个解决后重跑守卫
+python3 tools/sync-upstream.py --apply         # 3. 重复直到 0 冲突
+# 全部通过后记录新基线
+python3 tools/sync-upstream.py --apply --accept
+git add -A && git commit -m "chore: sync upstream <commit>"
+```
+
+脚本参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--commit <sha>` | 同步到指定上游 commit（而不是分支最新） |
+| `--skip-tests` | 跳过 pytest（不建议） |
+| `--accept` | 守卫和测试都通过后，更新 `provenance/upstream-sync.json` |
+
+## 服务端同步流程
+
+服务端仓库 `xiaozhi-esp32-server` 与上游 `xinnan-tech` **有共同历史**，用普通合并即可：
+
+```bash
+cd ~/project/xiaozhi-esp32-server
+git fetch origin
+git merge origin/main          # 正常解决冲突
+python3 tools/check-fork-guards.py
+python3 -m pytest -q main/xiaozhi-server/tests 2>/dev/null || true
+```
+
+服务端守卫清单在 `provenance/fork-guards.json`（13 条：点播插件、响度归一化、
+播放期上行丢弃、控制台缓存失效、本地配置合并补丁、火山 API Key、讯飞流式识别…）。
+
+## 怎么新增一条守卫
+
+任何"上游没有、但我们必须保留"的逻辑，都应该同时做两件事：
+
+1. 写进 `provenance/fork-guards.json`：
+
+```json
+{
+  "name": "wake-feed-gain",
+  "file": "python/voice_application.py",
+  "contains": ["target = 2000.0", "_gain_wrapped"],
+  "reason": "USB 麦克风电平只有 ~200，上游没有增益"
+}
+```
+
+2. 尽量在 `tests/` 里补一个能验证行为的用例（比 grep 更强，但 grep 能防"整段被替换"）。
+
+守卫标记要选**稳定**的字符串（函数名、常量名、关键注释），不要选一整行会被上游改格式的代码。
+
+## 同步后的实机冒烟清单
+
+上板部署后逐项确认，任何一项失败都视为同步失败：
+
+| 项 | 检查方式 |
+|---|---|
+| 唤醒 | 空闲喊一次「小鸭小鸭」，听到**双声鸭叫**并进入对话 |
+| 唤醒分 | 日志 `检测到唤醒词! 置信度=` ≥ 0.2（正常应 0.3~0.9） |
+| 播放打断 | 放歌后喊唤醒词，音乐停止且进入 `listening`，能继续对话 |
+| 不自问自答 | 播放期间服务端 ASR 不应出现歌词文本 |
+| 长音频 | 歌曲不会在 3 分钟被切断 |
+| 桥接 | `/api/status` 里 `bridge_baud=2000000`、`feedback_hz≈100` |
+| 语音 | `/api/voice/status` 里 `audio_ready=true`、`bound=true` |
+| ToF | `/api/tof/status` 里 `state=ranging`、`fresh=true` |
+| 动作 | 站/坐/走各一次（卸力状态下先确认） |
+
+## 回退
+
+板端：
+
+```bash
+arduino-app-cli app stop user:xgoduck_ai_037
+cd ~/ArduinoApps/xgoduck_ai_035 && sudo bash tools/router-2m.sh
+arduino-app-cli app start "$PWD"
+```
+
+服务端：镜像回退到上一个 `xiaozhi-server-persona:*` tag 即可，配置在 `data/.config.yaml`。

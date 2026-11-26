@@ -1,0 +1,7 @@
+{
+  "upstream": "git@github.com:LuwuDynamics/xgoduck_runtime_arduino.git",
+  "branch": "ai-chat-audio-video-tof",
+  "base_commit": "26953d72e310fc2a8572a830662b831a283e0317",
+  "synced_at": "2026-11-26",
+  "note": "Three-way merge base for tools/sync-upstream.py. This is the UPSTREAM tree at the last sync, not our fork snapshot. Update it only after a sync passed tools/check-fork-guards.py and the hardware smoke test."
+}
