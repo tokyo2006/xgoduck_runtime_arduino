@@ -170,19 +170,18 @@ class Volume:
         settings = config.get()
         self.value = settings['volume']
         self.boost = 10 ** (settings['output_gain_db'] / 20)
-        # 人声闪避：播放中检测到本地说话时临时压低喇叭，不写配置
+        # 播放中"疑似唤醒词"时临时压低喇叭，让唤醒词能穿透音乐
         self._ducking = False
         self._duck_base = self.value
         self._duck_level = None
         self._duck_deadline = 0.0
         self._duck_thread = None
 
-    # 实测：喇叭 25% 时唤醒分 0.78，90% 时只有 0.07
-    DUCK_LEVEL = 25
-    DUCK_HOLD_S = 1.8
+    DUCK_LEVEL = 30
+    DUCK_HOLD_S = 4.0
 
     def _set_hardware_level(self, value):
-        """只改混音器音量，不动配置文件。"""
+        """只改混音器音量，不写配置文件。"""
         try:
             settings = self.config.get()
             output = select_audio(self.cards(), 'output', settings['output_device'])

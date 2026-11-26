@@ -13,6 +13,3 @@ uv.toml
 .uv.toml.before-xgoduck
 .idea/
 .DS_Store
-
-# vision tracker ONNX models (fetched separately)
-vision-tracker/models/

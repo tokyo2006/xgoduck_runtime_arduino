@@ -4,11 +4,15 @@ import math
 import struct
 
 STATE = struct.Struct('<4sBBH10I6h45f')
+STATE_REPLY_DETAIL = struct.Struct('<HH15s')
+POSITION_FAULTS = struct.Struct('<H')
+NO_SERVO_ERRORS = bytes(15)
 DIAGNOSTIC = struct.Struct('<4s16I')
 DIAGNOSTIC_V2 = struct.Struct('<4s17I')
 VOLTAGE = struct.Struct('<4sIIH15B')
 COMMAND = struct.Struct('<4sIIIBBH15f')
 CAL = struct.Struct('<4sIBB')
+CAL_POSITIONS = struct.Struct('<4sIBB15H')
 CAL_REPLY = struct.Struct('<4sIBB')
 SERVO = struct.Struct('<4sBBBBBBH')
 RAW = struct.Struct('<4sHH15H')
@@ -17,7 +21,8 @@ ALL_MASK = 0x7fff  # hardware order: 10..14,20..24,30..34
 IMU_STALE_S = 0.5  # Mirrored by protocol.h IMU_STALE_US.
 DISARM, ARM, POLICY, HOLD = range(4)
 
-CAL_ENTER, CAL_EXIT, CAL_CENTER_ONE = range(3)
+CAL_ENTER, CAL_EXIT, CAL_CENTER_ONE, CAL_CENTER_ALL, CAL_SET_POSITIONS = range(5)
+CAL_ALL_JOINTS = 0xff
 SERVO_CENTER_POS = 2047
 CAL_HOLD_POS = 2048
 SERVO_ENTER, SERVO_EXIT, SERVO_UNLOCK, SERVO_SET_ID = range(4)
@@ -29,23 +34,26 @@ SERVO_READ_RUN_GAINS = 12
 SERVO_TEST_START, SERVO_TEST_MOVE, SERVO_TEST_STOP = range(13, 16)
 SERVO_READ_PROTECTION = 16
 SERVO_SET_PROTECTION_SWITCH = 17
+SERVO_INIT_ID_PROTECTION = 18
 SERVO_TEST_OFFSET_DEG = 30
 SERVO_TEST_OFFSET_BIAS = 10
 SERVO_TEST_OPS = (SERVO_TEST_START, SERVO_TEST_MOVE, SERVO_TEST_STOP)
 BROADCAST_ID = 254
 PROTECTION_CURRENT_UNIT_A = 0.0065
-PROTECTION_VOLTAGE, PROTECTION_OVERCURRENT = 0x01, 0x08
-PROTECTION_DISABLED, PROTECTION_ENABLED = 0x04, 0x0D
+PROTECTION_VOLTAGE, PROTECTION_OVERHEAT, PROTECTION_OVERCURRENT = 0x01, 0x04, 0x08
+PROTECTION_DISABLED, PROTECTION_ENABLED = PROTECTION_OVERHEAT, 0x0D
 SERVO_OPS = (SERVO_ENTER, SERVO_EXIT, SERVO_UNLOCK, SERVO_SET_ID,
              SERVO_SET_PERM_KP_KD, SERVO_READ, SERVO_PING, SERVO_RESET_MID,
              SERVO_SET_PROTECTION, SERVO_SET_PROTECTION_CURRENT,
-             SERVO_READ_RUN_GAINS, *SERVO_TEST_OPS, SERVO_READ_PROTECTION, SERVO_SET_PROTECTION_SWITCH)
+             SERVO_READ_RUN_GAINS, *SERVO_TEST_OPS, SERVO_READ_PROTECTION, SERVO_SET_PROTECTION_SWITCH,
+             SERVO_INIT_ID_PROTECTION)
 
 assert STATE.size == 240
 assert DIAGNOSTIC.size == 68
 assert VOLTAGE.size == 29
 assert COMMAND.size == 80
 assert CAL.size == 10
+assert CAL_POSITIONS.size == 40
 assert CAL_REPLY.size == 10
 assert SERVO.size == 12
 assert RAW.size == 38
@@ -70,6 +78,10 @@ class Feedback:
     angles: tuple
     velocities: tuple
     targets: tuple
+    servo_errors: bytes | None = None  # None for firmware without reply diagnostics.
+    bad_checksum_mask: int = 0
+    unexpected_length_mask: int = 0
+    invalid_position_mask: int = 0
 
     @property
     def imu_ok(self):
@@ -88,16 +100,28 @@ class Feedback:
         return bool(self.flags & 16)
 
 def decode_state(data):
-    if not isinstance(data, (bytes, bytearray)) or len(data) != STATE.size:
-        raise ValueError('expected 240-byte state')
-    x = STATE.unpack(data)
-    if x[0] != b'DQS1' or x[1] != 1 or x[3] & ~ALL_MASK:
+    if not isinstance(data, (bytes, bytearray)) or len(data) < STATE.size:
+        raise ValueError('incomplete state')
+    x = STATE.unpack_from(data)
+    checksum = length = invalid_position = 0
+    if x[:2] == (b'DQS1', 1) and len(data) == STATE.size:
+        errors = None
+    elif x[:2] == (b'DQS2', 2) and len(data) == STATE.size and x[3] == ALL_MASK:
+        errors = NO_SERVO_ERRORS
+    elif x[:2] == (b'DQS2', 2) and len(data) - STATE.size in (
+            STATE_REPLY_DETAIL.size, STATE_REPLY_DETAIL.size + POSITION_FAULTS.size):
+        checksum, length, errors = STATE_REPLY_DETAIL.unpack_from(data, STATE.size)
+        if len(data) > STATE.size + STATE_REPLY_DETAIL.size:
+            invalid_position, = POSITION_FAULTS.unpack_from(data, STATE.size + STATE_REPLY_DETAIL.size)
+    else:
+        raise ValueError('invalid state ABI')
+    if (x[3] | checksum | length | invalid_position) & ~ALL_MASK:
         raise ValueError('invalid state ABI')
     if not all(math.isfinite(v) for v in x[20:]):
         raise ValueError('non-finite state')
     return Feedback(x[2], x[3], *x[4:14], tuple(v*9.8/16384 for v in x[14:17]),
                     tuple(v/32 for v in x[17:20]), tuple(x[20:35]),
-                    tuple(x[35:50]), tuple(x[50:65]))
+                    tuple(x[35:50]), tuple(x[50:65]), errors, checksum, length, invalid_position)
 
 def decode_diagnostics(data):
     if not isinstance(data, (bytes, bytearray)):
@@ -136,17 +160,25 @@ def encode_command(seq, sample_us, mode, targets, ttl_us=0):
                         ttl_us, mode, 0, 0, *targets)
 
 def encode_cal(op, index=0, seq=0):
-    if op not in range(3):
+    if op not in (CAL_ENTER, CAL_EXIT, CAL_CENTER_ONE, CAL_CENTER_ALL):
         raise ValueError('invalid cal op')
+    if op == CAL_CENTER_ALL:
+        return CAL.pack(b'DQL2', seq & 0xffffffff, op, CAL_ALL_JOINTS)
     if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < 15:
         raise ValueError('joint index out of range')
     return CAL.pack(b'DQL2', seq & 0xffffffff, op, index)
+
+def encode_cal_positions(positions, seq):
+    if (len(positions) != 15 or
+            any(type(value) is not int or not 0 <= value <= 4095 for value in positions)):
+        raise ValueError('Calibration requires 15 integer encoder positions in 0–4095')
+    return CAL_POSITIONS.pack(b'DQL2', seq & 0xffffffff, CAL_SET_POSITIONS, CAL_ALL_JOINTS, *positions)
 
 def decode_cal_reply(data):
     if not isinstance(data, (bytes, bytearray)) or len(data) != CAL_REPLY.size:
         raise ValueError('expected 10-byte calibration reply')
     magic, seq, index, ok = CAL_REPLY.unpack(data)
-    if magic != b'DQA1' or not 0 <= index < 15 or ok not in (0, 1):
+    if magic != b'DQA1' or (index >= 15 and index != CAL_ALL_JOINTS) or ok not in (0, 1):
         raise ValueError('invalid calibration reply ABI')
     return {'seq': seq, 'index': index, 'ok': bool(ok)}
 
@@ -235,13 +267,15 @@ def decode_servo_reply(data):
                 'current_raw': x[5], 'current_a': x[5] * PROTECTION_CURRENT_UNIT_A}
     if x[2] > 253:
         raise ValueError('invalid servo reply ID')
-    if x[1] in (SERVO_READ_PROTECTION, SERVO_SET_PROTECTION_SWITCH):
+    if x[1] in (SERVO_READ_PROTECTION, SERVO_SET_PROTECTION_SWITCH, SERVO_INIT_ID_PROTECTION):
         return {'op': x[1], 'target_id': x[2], 'ok': bool(x[3]),
                 'protection_flags': x[4], 'voltage_protection': bool(x[4] & PROTECTION_VOLTAGE),
                 'overcurrent_protection': bool(x[4] & PROTECTION_OVERCURRENT),
                 'current_raw': x[5], 'current_a': x[5] * PROTECTION_CURRENT_UNIT_A}
     if x[1] in SERVO_TEST_OPS:
         reply = {'op': x[1], 'target_id': x[2], 'ok': bool(x[3]), 'raw_pos': x[5], 'session': x[6]}
+        if x[1] == SERVO_TEST_STOP:
+            reply['torque_off'] = bool(x[3] and x[4] == 1)
         # A guarded start advertises the limits. A rejected move reports the one that ended the test.
         if (x[1] == SERVO_TEST_START and x[3]) or (x[1] == SERVO_TEST_MOVE and not x[3]):
             if x[4]:

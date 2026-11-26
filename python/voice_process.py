@@ -17,6 +17,8 @@ import urllib.request
 import urllib.parse
 import time
 import wave
+from binding_prompt import BINDING_SAMPLE_RATE, binding_pcm
+from duck_sound import DuckSoundPlayer
 from voice_application import application_type
 from app_paths import DATA, PRIVATE, VENDOR, private_directory
 from voice_config import VoiceConfig, wake_profile
@@ -105,11 +107,9 @@ class Runtime:
             from duck_sound import sound_pcm, amplify_sound
             cfg = self.config.get()
             output = select_audio(usb_audio_cards(), 'output', cfg['output_device'])
-            sample_rate = 16000
+            sample_rate = BINDING_SAMPLE_RATE
             if event == 'binding_required':
-                prompt = Path(__file__).with_name('assets') / f'bind-device-{cfg["language"]}.wav'
-                with wave.open(str(prompt), 'rb') as wav:
-                    pcm = wav.readframes(wav.getnframes())
+                pcm = binding_pcm(cfg['language'], self.onboarding.snapshot().get('ipv4'))
                 pause = bytes(sample_rate)  # Half a second of mono PCM16.
                 pcm = pause.join([pcm] * 3)
             else:
@@ -209,17 +209,15 @@ class Runtime:
             # AEC 近端音频有失真，唤醒分数被压低（实测峰值 0.28），放宽阈值
             wakeword['threshold'] = min(float(wakeword['threshold']), 0.20)
         app = DuckApplication(dict(ota_url=ota_url(cfg), enable_wakeword=cfg['enable_wakeword'] and self.audio_ready,
-            enable_aec=cfg['enable_aec'] and not cfg['server_aec'], enable_camera=cfg['enable_camera'],
-            enable_robot=True, server_aec=cfg['server_aec'],
+            enable_aec=cfg['enable_aec'], enable_camera=cfg['enable_camera'], enable_robot=True,
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
             provisioned_bound=self.onboarding.bound, **audio_options,
             send_wake_word_data=False, auto_start_chat=False, ambient_sound={'enabled': False},
             audio=dict(output_sample_rate=16000, input_device=input_index, output_device=output_index,
                        input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=1000, aec_ref_delay_ms=500),
-            wakeword=wakeword, wake_phrase=wake_phrase,
+            wakeword=dict(wakeword, interrupt_playback=True), wake_phrase=wake_phrase,
+            duck_output_volume=self.volume.duck, unduck_output_volume=self.volume.unduck,
             input_transform=capture_gain.pcm,
-            duck_output_volume=self.volume.duck,
-            unduck_output_volume=self.volume.unduck,
             output_transform=aec_playback_transform(self.volume, cfg['aec_output_headroom_db'],
                 lambda: (app.audio is not None and app.audio.aec_enabled
                          and app.audio._capture_enabled and app.audio.input_stream is not None)),
@@ -324,6 +322,16 @@ class Runtime:
             if not isinstance(body, dict) or set(body) != {'cloud_region'}:
                 raise ValueError('Select cn or global.')
             return self.config.select_region(body['cloud_region'])
+        if method == 'POST' and path == '/duck-call':
+            kind = body.get('kind')
+            DuckSoundPlayer.validate(kind)
+            if self.gate.busy():
+                raise ValueError('Audio is busy. Stop playback or recording first.')
+            app = self.app
+            if app is not None and self.audio_ready:
+                return app.duck_sounds.call(kind)
+            self.bench.audio_start('playing', source=f'duck-{kind}')
+            return {'ok': True}
         if method == 'POST' and path == '/battery-warning':
             self.bench.play_battery_warning()
             return {'ok': True}

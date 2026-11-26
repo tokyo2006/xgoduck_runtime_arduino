@@ -2,10 +2,11 @@
 import os
 from pathlib import Path
 import httpx
+import numpy as np
 from app_paths import DATA
 from duck_sound import DuckSoundPlayer
 
-WAKE_CUE = Path(__file__).with_name('assets') / 'wake-hello.wav'
+WAKE_CUE = Path(__file__).with_name('assets') / 'wake-hello.wav'  # 固定双声鸭叫
 
 
 def application_type(base, runtime):
@@ -15,6 +16,39 @@ def application_type(base, runtime):
             self.aec_enabled = bool(config.get('enable_aec', False))
             self.duck_sounds = DuckSoundPlayer(self, getattr(runtime, 'config', None))
 
+        def _init_wakeword(self):
+            super()._init_wakeword()
+            ww = self.wakeword
+            # 这颗 USB 麦克风输入偏小（实测 RMS 只有 ~200/32768），唤醒模型
+            # 需要 ×12 增益才能到训练时的电平（旧版 _wake_feed 的做法）。
+            if ww is not None and not getattr(ww, '_gain_wrapped', False):
+                raw = ww.feed_pcm
+                def feed(pcm, *args, **kwargs):
+                    # 自适应归一化到模型熟悉的电平：固定 ×12 在嘈杂房间会把
+                    # 语音推到削波，唤醒分反而掉到 0.002（实测）。这里按 RMS
+                    # 拉到 ~3000，最多放大 30 倍。
+                    try:
+                        arr = np.frombuffer(pcm, dtype='<i2').astype(np.float32)
+                        rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
+                        # 实测拉到 3000 时唤醒分只有 0.20；旧版固定 ×12（约 2000）能到 0.3-0.8
+                        target = 2000.0
+                        gain = min(30.0, target / rms) if 0 < rms < target else 1.0
+                        if gain != 1.0:
+                            arr *= gain
+                            np.clip(arr, -32768, 32767, out=arr)
+                            pcm = arr.astype('<i2').tobytes()
+                    except Exception:
+                        pass
+                    return raw(pcm, *args, **kwargs)
+                ww.feed_pcm = feed
+                ww._gain_wrapped = True
+                # super()._init_wakeword() 已经把原始 feed_pcm 绑到 on_idle_audio，
+                # 换掉包装后会绑定不更新，这里重新挂一次。
+                if self.audio is not None and getattr(self, '_shared_wake_capture', False):
+                    self.audio.on_idle_audio = feed
+                if self.audio is not None and self.audio.on_chat_wake_audio is not None:
+                    self.audio.on_chat_wake_audio = feed
+
         def _get_volume(self):
             return runtime.config.get()['volume']
 
@@ -22,21 +56,7 @@ def application_type(base, runtime):
             return self.config.get('wake_phrase') or ('Hi Luka' if self._lang() == 'en' else '小鸭小鸭')
 
         def _play_wake_sound(self):
-            cue = str(WAKE_CUE)
-            try:
-                with open("/tmp/wake_cue.log", "a", encoding="utf-8") as fh:
-                    fh.write(f"subclass state={self.state} cue={cue} exists={Path(cue).exists()} "
-                             f"idle={self.audio.is_playback_idle()}\n")
-                    fh.flush()
-            except Exception:
-                pass
-            if Path(cue).exists():
-                self.audio.play_wav(cue)
-                try:
-                    with open("/tmp/wake_cue.log", "a", encoding="utf-8") as fh:
-                        fh.write("played\n"); fh.flush()
-                except Exception:
-                    pass
+            self.audio.play_wav(str(WAKE_CUE))
 
         def _handle_tts(self, data):
             if (data.get('state') == 'stop'
@@ -49,7 +69,7 @@ def application_type(base, runtime):
             result = super()._handle_tts(data)
             mouth = getattr(runtime, 'mouth', None)
             if (mouth is not None and data.get('state') == 'start' and self.state == 'speaking'
-                    and self.config.get('tts_mouth_enabled', True)):
+                    and not getattr(self, 'aborted', False) and self.config.get('tts_mouth_enabled', True)):
                 mouth.begin(self._duck_session)
             return result
 
@@ -115,6 +135,14 @@ def application_type(base, runtime):
 
         def _screen_resolution(self):
             return 0, 0
+
+        def mcp_camera_set_light(self, enabled):
+            if enabled is True and not self.mcp_camera_available():
+                raise ValueError('摄像头不可用。')
+            return runtime.bench.set_camera_light(enabled)
+
+        def mcp_camera_close(self):
+            return runtime.bench.camera_stop()
 
         def mcp_screen_get_info(self):
             return dict(present=False, width=0, height=0, monochrome=False)

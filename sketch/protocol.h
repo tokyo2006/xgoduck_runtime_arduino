@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-constexpr uint32_t BRIDGE_BAUD = 2000000;
+constexpr uint32_t BRIDGE_MAX_BAUD = 2000000;
 constexpr uint32_t TICK_US = 10000;
 constexpr uint32_t HOST_HEARTBEAT_US = 250000; // Calibration/debug modes only.
 constexpr uint32_t IMU_STALE_US = 500000; // Mirrored by wire.py IMU_STALE_S.
@@ -14,8 +14,11 @@ enum HostBusMode : uint8_t { HOST_NORMAL = 0, HOST_CAL = 1, HOST_SERVO_DEBUG = 2
 enum CalOp : uint8_t {
   CAL_ENTER = 0,
   CAL_EXIT = 1,
-  CAL_CENTER_ONE = 2
+  CAL_CENTER_ONE = 2,
+  CAL_CENTER_ALL = 3,
+  CAL_SET_POSITIONS = 4
 };
+constexpr uint8_t CAL_ALL_JOINTS = 0xFF;
 
 enum ServoOp : uint8_t {
   SERVO_ENTER = 0,
@@ -35,7 +38,8 @@ enum ServoOp : uint8_t {
   SERVO_TEST_MOVE = 14,
   SERVO_TEST_STOP = 15,
   SERVO_READ_PROTECTION = 16,
-  SERVO_SET_PROTECTION_SWITCH = 17
+  SERVO_SET_PROTECTION_SWITCH = 17,
+  SERVO_INIT_ID_PROTECTION = 18
 };
 constexpr uint8_t SERVO_TEST_OFFSET_DEG = 30;
 constexpr uint8_t SERVO_TEST_OFFSET_BIAS = 10; // Preserve the original move encoding.
@@ -62,6 +66,13 @@ struct __attribute__((packed)) StatePacket {
   int16_t acc[3], gyro[3];
   float angle[15], velocity[15], target[15];
 };
+// DQS2 appends this tail only for a state sample with a missing or abnormal reply.
+struct __attribute__((packed)) ServoReplyDetail {
+  uint16_t badChecksumMask, unexpectedLengthMask;
+  uint8_t error[15];  // Last nonzero, checksum-valid status byte for each ID in this read.
+  uint16_t invalidPositionMask;  // Optional trailing field when a position is outside the encoder range.
+};
+static_assert(sizeof(ServoReplyDetail) == 21, "Servo reply detail ABI");
 struct __attribute__((packed)) DiagnosticPacket {
   char magic[4];
   uint32_t bridgeState, bridgeAttempts, bridgeFailures, notifyDrops;
@@ -79,6 +90,10 @@ struct __attribute__((packed)) CalPacket {
   char magic[4];
   uint32_t seq;
   uint8_t op, index;
+};
+struct __attribute__((packed)) CalPositionsPacket {
+  CalPacket command;
+  uint16_t positions[15]; // MOTOR_IDS order, little endian.
 };
 struct __attribute__((packed)) CalReplyPacket {
   char magic[4];
@@ -101,7 +116,7 @@ struct __attribute__((packed)) RawPacket {
 struct __attribute__((packed)) ServoReplyPacket {
   char magic[4];
   uint8_t op, targetId, ok;
-  union { uint8_t reserved; uint8_t protectionFlags; uint8_t testFeedbackLimit; };
+  union { uint8_t reserved; uint8_t protectionFlags; uint8_t testFeedbackLimit; uint8_t testTorqueOff; };
   union { uint16_t rawPos; uint16_t protectionCurrent; };
   union { uint16_t centerPos; uint16_t testSession; };
   union { uint8_t kp; uint8_t testOffsetLimitDeg; };
@@ -112,6 +127,7 @@ static_assert(sizeof(StatePacket) == 240, "State ABI");
 static_assert(sizeof(DiagnosticPacket) == 72, "Diagnostic ABI");
 static_assert(sizeof(VoltagePacket) == 29, "Voltage ABI");
 static_assert(sizeof(CalPacket) == 10, "Cal ABI");
+static_assert(sizeof(CalPositionsPacket) == 40, "Parameterized calibration ABI");
 static_assert(sizeof(CalReplyPacket) == 10, "Cal reply ABI");
 static_assert(sizeof(ServoPacket) == 12, "Servo ABI");
 static_assert(sizeof(RawPacket) == 38, "Raw ABI");

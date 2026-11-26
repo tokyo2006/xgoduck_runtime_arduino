@@ -337,16 +337,7 @@ class AudioCodec:
         self.input_stream = None
         self.output_stream = None
         self._running = False
-        self._capture_enabled = False  # 是否真正编码上送 (由状态机控制)
-        self.wake_aec_active = False  # 本帧唤醒喂流是否经过 AEC (消费方据此选增益)
-        # 本地人声检测：播放中 AEC 输出能量相对基线突增 → 判定有人在说话，
-        # 用于触发喇叭音量闪避（音乐太响时唤醒词会被盖住）。
-        self.on_local_speech = None
-        self._speech_baseline = None
-        self._speech_hits = 0
-        self._speech_last_at = 0.0
-        self._far_since = None
-        self.far_active_seconds = 0.0
+        self._capture_enabled = False  # 是否编码 (上送由会话状态机控制)
         self._capture_thread = None
         self._play_thread = None
         # 输出回调的解码 PCM 缓冲 (播放线程填充, 回调消费)
@@ -364,8 +355,6 @@ class AudioCodec:
         self._reference_generation = 0
         self._far_held = None  # worker-owned item newer than the current near block
         self._far_queue_drops = 0
-        self._far_last_ts = 0.0
-        self._far_rms = 0.0
         self._lock = threading.Lock()
         self._play_state_lock = threading.RLock()
         # 采集回调推来的近端块队列 (阻塞式 read 在 GIL 卡顿时会积压
@@ -373,6 +362,7 @@ class AudioCodec:
         self._near_q = deque(maxlen=30)
         self._near_q_lock = threading.Lock()
         self._capture_generation = 0
+        self._capture_after = None
         self._capture_sync = None
         self._capture_last_seq = None
         self._capture_queue_drops = 0
@@ -516,82 +506,39 @@ class AudioCodec:
         self._dump_files = {}
 
     # ---------- 采集 ----------
-    def set_capture_enabled(self, enabled: bool, *, keep_pending=False):
+    def set_capture_enabled(self, enabled: bool, *, after_playback=None):
+        """Optionally accept only samples recorded after the current playback."""
+        if after_playback is not None:
+            with self._play_pcm_lock:
+                after_playback = max(after_playback, self._audible_until)
         with self._near_q_lock:
             was = self._capture_enabled
             self._capture_enabled = enabled
-            if enabled != was and not keep_pending:
+            if enabled != was or after_playback is not None:
                 self._capture_generation += 1
             if not enabled:
+                self._capture_after = None
                 self._near_q.clear()  # 停捕即丢弃已攒近端 (过时数据)
+            elif after_playback is not None:
+                self._capture_after = after_playback
         # The worker recalibrates after draining this generation's far watermark.
         # Calibrating here would race queued reference work from the old turn.
 
     on_audio_frame = None  # 回调: (opus_bytes) 由 Application 设置
     on_idle_audio = None   # Optional wake detector feed on the same input stream.
-    wake_aec = False       # 仅播报期间对唤醒喂流做 AEC
+    on_chat_wake_audio = None  # Wake feed taps the near-end before AEC.
+    wake_echo_cancel = False  # Post-interrupt listening keeps AEC for the echo tail.
 
-    # 实测音乐鼓点会让 AEC 残留周期性尖峰，2.2 倍/120ms 太松，会来回压音量。
-    SPEECH_RATIO = 5.0        # AEC 输出能量超过基线多少倍算人声
-    SPEECH_FLOOR = 900.0      # 绝对下限，避免底噪和轻音乐触发
-    SPEECH_FRAMES = 3         # 连续帧数（约 180ms）
-    SPEECH_COOLDOWN = 2.5     # 两次触发的最小间隔（秒）
-    SPEECH_DEBUG_INTERVAL = 1.0
-
-    def _speech_dbg(self, message: str) -> None:
-        if os.environ.get('LUWU_SPEECH_DEBUG', '1') != '1':
-            return
-        try:
-            print(f"[audio] {message}", flush=True)
-        except Exception:
-            pass
-
-    def _check_local_speech(self, pcm: bytes) -> None:
-        """播放期间检测本地说话，命中后回调 on_local_speech。"""
-        callback = self.on_local_speech
-        if callback is None:
-            return
-        try:
-            arr = np.frombuffer(pcm, dtype='<i2').astype(np.float32)
-            rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
-        except Exception:
-            return
-        baseline = self._speech_baseline
-        if baseline is None:
-            self._speech_baseline = rms
-            return
-        # 诊断：记录候选尖峰的真实数值，便于按实测调整门槛
-        now = time.monotonic()
-        if rms > max(baseline * 1.6, self.SPEECH_FLOOR * 0.5):
-            if now - getattr(self, '_speech_dbg_at', 0.0) >= self.SPEECH_DEBUG_INTERVAL:
-                self._speech_dbg_at = now
-                self._speech_dbg(
-                    f"检测候选 rms={rms:.0f} 基线={baseline:.0f} "
-                    f"倍数={rms / max(baseline, 1.0):.1f} far={self._far_rms:.0f} "
-                    f"放音={self.far_active_seconds:.1f}s"
-                )
-        # 只在“安静”帧更新基线，避免把人声学成背景
-        if rms < baseline * 1.6:
-            self._speech_baseline = baseline * 0.95 + rms * 0.05
-        if rms > max(baseline * self.SPEECH_RATIO, self.SPEECH_FLOOR):
-            self._speech_hits += 1
-        else:
-            self._speech_hits = 0
-        if self._speech_hits < self.SPEECH_FRAMES:
-            return
-        self._speech_hits = 0
-        if now - self._speech_last_at < self.SPEECH_COOLDOWN:
-            return
-        self._speech_last_at = now
-        try:
-            callback(self.far_active_seconds)
-        except TypeError:
-            try:
-                callback()
-            except Exception:
-                pass
-        except Exception:
-            pass
+    def _input_sample_start(self, time_info, callback_time):
+        # A freshly delivered block can contain samples from before the cue's DAC tail.
+        adc_time = getattr(time_info, 'inputBufferAdcTime', 0.)
+        delay = getattr(time_info, 'currentTime', 0.) - adc_time
+        if adc_time > 0 and math.isfinite(delay) and delay >= 0:
+            return callback_time - delay
+        latency = getattr(self.input_stream, 'latency', None)
+        if not isinstance(latency, (int, float)) or not math.isfinite(latency) or latency <= 0:
+            latency = self.input_latency or self.frame_ms / 1000
+        return callback_time - latency
 
     def _input_callback(self, indata, frames, t, status):
         """Copy one block and its far watermark; no AEC, resampling or file I/O."""
@@ -605,7 +552,12 @@ class AudioCodec:
         self._input_callbacks += 1
         with self._near_q_lock:
             generation, far_seq = self._capture_generation, self._far_seq
-            pcm = bytes(indata) if self._capture_enabled or self.on_idle_audio is not None else None
+            accept = self._capture_enabled or self.on_idle_audio is not None
+            if accept and self._capture_after is not None:
+                accept = self._input_sample_start(t, started) >= self._capture_after
+                if accept:
+                    self._capture_after = None
+            pcm = bytes(indata) if accept else None
             if len(self._near_q) == self._near_q.maxlen:
                 self._capture_queue_drops += 1
             self._near_q.append((generation, pcm, far_seq, started,
@@ -622,11 +574,9 @@ class AudioCodec:
             with self._near_q_lock:
                 block = self._near_q.popleft() if self._near_q else None
                 capturing = self._capture_enabled
-                # AEC 模式下近端已去掉回声，会话期间继续喂唤醒检测，
-                # 缓冲区始终是热的，唤醒词随时可命中。
-                # 唤醒喂流始终要：不论是否在上送、是否开 AEC，
-                # 保证录入/识别/打断看到的是同一条近端链路
-                idle_sink = self.on_idle_audio
+                idle_sink = self.on_idle_audio if not capturing else None
+                wake_sink = self.on_chat_wake_audio if capturing else None
+                cancel_echo = self.aec_enabled or self.wake_echo_cancel
             if block is None:
                 time.sleep(0.005)
                 continue
@@ -650,62 +600,36 @@ class AudioCodec:
                         raise ValueError('mono selector returned an invalid frame')
                 if capturing:
                     self._dump("near", pcm)
-                sync = (generation, overflows)
-                skipped = previous is not None and sequence != previous + 1
-                # AEC 开启时：识别/上送与唤醒喂流都走回声消除后的近端；
-                # 关闭时：识别用原始近端，唤醒用能量门限（喇叭回声约
-                # 参考的 0.2~0.6 倍，人靠近说话更高）。
-                wake_pcm = pcm
-                far_active = self._far_rms > 400.0
-                if far_active:
-                    if self._far_since is None:
-                        self._far_since = time.monotonic()
-                    self.far_active_seconds = time.monotonic() - self._far_since
-                else:
-                    self._far_since = None
-                    self.far_active_seconds = 0.0
-                use_aec = self.aec.available and self.aec_enabled and (
-                    capturing or far_active
-                )
-                wake_aec_used = False
-                if use_aec:
-                    if sync != self._capture_sync or skipped:
+                    if wake_sink is not None:
+                        # Wake listens to the raw near-end: AEC double-talk
+                        # suppression can erase the user's wake word with the echo.
+                        wake_pcm = self.input_transform(pcm)
+                    sync = (generation, overflows)
+                    skipped = previous is not None and sequence != previous + 1
+                    if self.aec.available and (sync != self._capture_sync or skipped):
+                        # Re-anchor after the far history for this block has arrived.
                         self.aec.calibrate()
                         self._capture_sync = sync
-                    n_sub = self.input_frame_size // self.aec.sub_frame_size
-                    far = self.aec.pop_reference(max(1, n_sub))
-                    aec_out = self.aec.process(pcm, far)
-                    self._aec_frames += 1
-                    if capturing:
-                        pcm = aec_out
-                    # 喇叭静音时 AEC 无事可做，却会把近端压低（实测唤醒分
-                    # 0.48 → 0.006）。唤醒喂流只在真放音时才吃 AEC 输出；
-                    # 上送链路保持原样。
-                    if far_active:
-                        wake_pcm = aec_out
-                        wake_aec_used = True
-                        self._check_local_speech(aec_out)
-                else:
-                    self._speech_baseline = None
-                    try:
-                        near = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
-                        near_rms = float(np.sqrt(np.mean(near * near))) if near.size else 0.0
-                    except Exception:
-                        near_rms = 0.0
-                    echo_gate = self._far_rms > 400.0 and near_rms < self._far_rms * 0.35
-                    if echo_gate:
-                        wake_pcm = b"\x00" * len(pcm)
-                # Product capture gain runs once in this worker, after AEC,
-                # without changing its near/far levels or the real-time callback.
+                    if self.aec.available and cancel_echo:
+                        n_sub = self.input_frame_size // self.aec.sub_frame_size
+                        far = self.aec.pop_reference(max(1, n_sub))
+                        pcm = self.aec.process(pcm, far)
+                        self._aec_frames += 1
+                        self._dump("aec_out", pcm)
+                # Product capture gain runs once per path in this worker,
+                # without changing AEC near/far levels or the real-time callback.
                 pcm = self.input_transform(pcm)
-                self.wake_aec_active = wake_aec_used
+                if generation != self._capture_generation:
+                    continue
                 if idle_sink is not None:
-                    idle_sink(self.input_transform(wake_pcm), captured_at, overflows, sequence)
-                # Use the same encoder for the short wake history and live frames.
+                    idle_sink(pcm, captured_at, overflows, sequence)
+                    continue  # The local detector consumes PCM; idle audio never needs Opus.
+                if wake_sink is not None:
+                    wake_sink(wake_pcm, captured_at, overflows, sequence)
                 opus = self.opus_encoder.encode(pcm, self.input_frame_size)
                 if (self._running and self.input_stream is not None
                         and generation == self._capture_generation
-                        and self._capture_enabled):
+                        and (self._capture_enabled or self.on_idle_audio is not None)):
                     self.on_audio_frame(opus)
             except Exception as e:
                 self._capture_sync = None
@@ -1058,12 +982,6 @@ class AudioCodec:
             if generation != self._reference_generation:
                 continue
             self._dump("ref", pcm)
-            self._far_last_ts = time.monotonic()
-            try:
-                arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
-                self._far_rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
-            except Exception:
-                self._far_rms = 0.0
             if self.aec.available:
                 self._push_aec_reference(pcm)
 

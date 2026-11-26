@@ -10,8 +10,6 @@ from app_paths import DATA
 CONFIG_PATH = DATA / 'voice_config.json'
 WAKE_MODELS = Path(__file__).with_name('models')
 DEFAULTS = dict(enabled=True, language='cn', enable_wakeword=True, enable_aec=False,
-                # True: 播放期间把麦克风上行给服务端，由服务端做 AEC + VAD 打断
-                server_aec=False,
                 input_device=None, output_device=None,
                 voice_motion_enabled=False,  # Legacy setting kept for downgrade compatibility.
                 volume=60, enable_camera=True, ota_url='', camera_device=None, remote_motion_enabled=False,
