@@ -319,12 +319,28 @@ class Application:
             detection_context=self._wake_detection_context if self._wake_interrupt_enabled else None,
             threshold_for_context=threshold_for_context if playback_threshold is not None else None,
         )
+        if self.wakeword is not None:
+            self.wakeword._on_near_miss = self._on_near_wake
         if self.wakeword.is_available():
             self._resume_wakeword()
             print("[app] 唤醒词检测已启动")
         else:
             print("[app] 唤醒词模型不可用")
             self.wakeword = None
+
+    def _on_near_wake(self, score):
+        """播放中出现接近阈值的分数：临时压低喇叭，让唤醒词穿透音乐。"""
+        if self.state != DeviceState.SPEAKING:
+            return
+        duck = self.config.get('duck_output_volume')
+        if not duck:
+            return
+        try:
+            duck()
+        except Exception:
+            pass
+        else:
+            print(f"[app] 疑似唤醒(score={score:.3f})，临时降低音量", flush=True)
 
     def _resume_wakeword(self):
         if self.wakeword is None:
@@ -697,6 +713,13 @@ class Application:
             # TTS-time AEC follows the mini-program switch; wake itself listens
             # to the raw near-end, so playback no longer forces AEC on.
             self.audio.wake_echo_cancel = keep_wake_echo
+        if state != DeviceState.SPEAKING:
+            unduck = self.config.get('unduck_output_volume')
+            if unduck:
+                try:
+                    unduck()
+                except Exception:
+                    pass
         if state != DeviceState.IDLE:
             self._pause_ambient()
             if self._shared_wake_capture:

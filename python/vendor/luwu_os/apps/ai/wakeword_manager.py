@@ -52,7 +52,7 @@ class WakeWordManager:
     def __init__(self, on_wakeup=None, on_ready=None, model_path=None, threshold=None, device=None,
                  on_audio=None, input_transform=None, input_scale=None, stride_duration=None,
                  cooldown_sec=None, input_channels=1, input_latency=.32, shared_input=False,
-                 detection_context=None, incremental_mel=None, *, threshold_for_context=None):
+                 detection_context=None, incremental_mel=None, on_near_miss=None, *, threshold_for_context=None):
         """
         Args:
             on_wakeup: 检测到唤醒词后的回调
@@ -86,6 +86,8 @@ class WakeWordManager:
                                    input_latency_ms=None)
         self._shared_input = shared_input
         self._detection_context = detection_context
+        # 分数接近阈值时的回调：用于播放中临时压低音乐，让唤醒词更容易命中
+        self._on_near_miss = on_near_miss
         self._threshold_for_context = threshold_for_context
         self._feed_queue = None
         self._on_audio = on_audio
@@ -474,6 +476,13 @@ class WakeWordManager:
                         last_diag = now
 
                     triggered_at = time.monotonic()
+                    if (self._on_near_miss is not None and 0.04 <= score < threshold
+                            and triggered_at - getattr(self, '_near_last', 0.0) >= 0.4):
+                        self._near_last = triggered_at
+                        try:
+                            self._on_near_miss(score)
+                        except Exception:
+                            pass
                     if score >= threshold and triggered_at - last_trigger >= self._cooldown_sec:
                         if self._detection_context is not None and self._detection_context() != context:
                             continue

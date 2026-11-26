@@ -216,6 +216,7 @@ class Runtime:
             audio=dict(output_sample_rate=16000, input_device=input_index, output_device=output_index,
                        input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=1000, aec_ref_delay_ms=500),
             wakeword=dict(wakeword, interrupt_playback=True), wake_phrase=wake_phrase,
+            duck_output_volume=self.volume.duck, unduck_output_volume=self.volume.unduck,
             input_transform=capture_gain.pcm,
             output_transform=aec_playback_transform(self.volume, cfg['aec_output_headroom_db'],
                 lambda: (app.audio is not None and app.audio.aec_enabled
