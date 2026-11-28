@@ -98,12 +98,9 @@ def main():
     print(f"theirs {new_commit[:7]}\n")
 
     base, theirs = ls_tree(base_commit), ls_tree(new_commit)
-    ours = {
-        str(p.relative_to(ROOT))
-        for p in ROOT.rglob("*")
-        if p.is_file() and ".git" not in p.parts
-    }
-    ours = {p for p in ours if not p.startswith(".git/")}
+    # 只考虑 git 认识的文件，避免 __pycache__ / data / 缓存被当成"我们新增的内容"
+    tracked = git("ls-files", "--cached", "--others", "--exclude-standard").stdout
+    ours = {line for line in tracked.splitlines() if line}
 
     take_theirs, add_theirs, delete_theirs, keep_ours, keep_deleted = [], [], [], [], []
     conflicts = []
