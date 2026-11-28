@@ -60,12 +60,37 @@ def show(rev, path):
     return result.stdout if result.returncode == 0 else None
 
 
+def run_checks(skip_tests):
+    print("running fork guards...")
+    guards = subprocess.run([sys.executable, str(ROOT / "tools/check-fork-guards.py")])
+    tests_ok = True
+    if not skip_tests:
+        print("running tests...")
+        tests = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "tests",
+             "--ignore=tests/test_blufi_dbus.py", "--ignore=tests/test_headless.py"],
+            cwd=ROOT,
+        )
+        tests_ok = tests.returncode == 0
+    return guards.returncode == 0 and tests_ok
+
+
+def write_state(new_commit):
+    state = json.loads(STATE.read_text(encoding="utf-8"))
+    state["base_commit"] = new_commit
+    state["synced_at"] = __import__("datetime").date.today().isoformat()
+    STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    print(f"recorded new base commit {new_commit[:7]}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true", help="modify the working tree")
     parser.add_argument("--accept", action="store_true", help="record the new base commit")
     parser.add_argument("--commit", help="sync to this upstream commit instead of the branch tip")
     parser.add_argument("--skip-tests", action="store_true")
+    parser.add_argument("--record", action="store_true",
+                        help="run checks and record the fetched commit as the new base")
     args = parser.parse_args()
 
     state = json.loads(STATE.read_text(encoding="utf-8"))
@@ -88,6 +113,16 @@ def main():
         print(f"base commit {base_commit} is not available locally.", file=sys.stderr)
         print("Fetch it first, or fix provenance/upstream-sync.json.", file=sys.stderr)
         return 2
+
+    if args.record:
+        if new_commit == base_commit:
+            print(f"already recorded {new_commit[:7]}; nothing to do")
+            return 0
+        if not run_checks(args.skip_tests):
+            print("\nrecord NOT accepted: guards or tests failed", file=sys.stderr)
+            return 1
+        write_state(new_commit)
+        return 0
 
     if new_commit == base_commit:
         print(f"already synced to {new_commit[:7]}; nothing to do")
@@ -172,32 +207,20 @@ def main():
         if result.returncode != 0:
             unresolved.append(path)
 
-    print("\napplied. running fork guards...")
-    guards = subprocess.run([sys.executable, str(ROOT / "tools/check-fork-guards.py")])
-    tests_ok = True
-    if not args.skip_tests:
-        print("running tests...")
-        tests = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "tests",
-             "--ignore=tests/test_blufi_dbus.py", "--ignore=tests/test_headless.py"],
-            cwd=ROOT,
-        )
-        tests_ok = tests.returncode == 0
+    print("\napplied.")
+    checks_ok = run_checks(args.skip_tests)
 
     if unresolved:
         print("\nCONFLICTS need manual resolution (files contain <<<<<<< markers):")
         for path in unresolved:
             print(f"   - {path}")
-    if guards.returncode != 0 or not tests_ok or unresolved:
+    if not checks_ok or unresolved:
         print("\nsync NOT accepted: fix the failures above, then update "
               "provenance/upstream-sync.json manually.")
         return 1
 
     if args.accept:
-        state["base_commit"] = new_commit
-        state["synced_at"] = __import__("datetime").date.today().isoformat()
-        STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
-        print(f"\nrecorded new base commit {new_commit[:7]}")
+        write_state(new_commit)
     else:
         print("\nall checks passed. rerun with --accept to record the new base commit.")
     print("review the diff, then commit.")
