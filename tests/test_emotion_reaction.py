@@ -121,6 +121,38 @@ class ReactionGestureTest(baseline.BaselineTest):
         self.assertTrue(reply['ok'], reply)
         self.assertEqual(reply['name'], 'yes_fast')
 
+    # --- reviewer findings ------------------------------------------------
+    def test_reply_gesture_does_not_block_a_deliberate_action(self):
+        self.access.heartbeat(101)
+        self.assertTrue(self.c.react_emotion('happy')['ok'])
+        for _ in range(60):
+            self.tick(1)
+            self.access.tick()
+        self.access.heartbeat(101)
+        reply = self.access.start_action(kind='move', twist=[.08, 0, 0], duration=2, session=101)
+        self.assertEqual(reply['status'], 'accepted', reply)
+        self.assertIsNone(self.c._active_emotion)
+
+    def test_low_battery_blocks_a_reaction(self):
+        self.c.battery_phase = 'warning'
+        self.assertFalse(self.c.react_emotion('happy')['ok'])
+        self.assertFalse(self.access.react_emotion('sad')['ok'])
+        self.assertIsNone(self.c._active_emotion)
+
+    def test_battery_warning_aborts_a_running_gesture(self):
+        self.assertTrue(self.c.react_emotion('sad')['ok'])
+        self.c.battery_phase = 'warning'
+        self.tick(2)
+        self.assertFalse(self.c.status()['custom_emotion']['active'])
+
+    def test_silent_preemption_keeps_the_tts_mouth(self):
+        self.c.mouth = 12.0
+        self.assertTrue(self.c.react_emotion('happy')['ok'])
+        self.tick(1)
+        self.c.command(twist=[0.05, 0, 0], source='web')
+        self.assertIsNone(self.c._active_emotion)
+        self.assertEqual(self.c.mouth, 12.0)
+
     # --- voice hook ------------------------------------------------------
     def test_only_llm_messages_carry_reply_emotion(self):
         self.assertEqual(

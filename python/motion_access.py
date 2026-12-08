@@ -510,6 +510,8 @@ class MotionAccess:
             c = self.controller
             if c.mode not in ('policy', 'shadow'):
                 return {'ok': False, 'reason': 'not standing'}
+            if getattr(c, 'battery_phase', 'normal') != 'normal':
+                return {'ok': False, 'reason': 'low battery'}
             return c.react_emotion(emotion)
 
     def web_stop_emotion(self, *, client_id=None, seq=None):
@@ -777,13 +779,14 @@ class MotionAccess:
         if c.mode in ('calibrate', 'servo_debug'):
             raise ValueError('Exit calibration / servo setup first.')
         c._require_battery()
-        status = c.status()
-        kind = job['kind']
         emotion = c._active_emotion
         if (emotion is not None and emotion.get('silent')
-                and kind not in ('head', 'mouth')):
-            # A conversational gesture never blocks a deliberate action.
+                and job['kind'] not in ('head', 'mouth')):
+            # A conversational gesture never blocks a deliberate action, and
+            # the status snapshot below must already reflect its removal.
             c.stop_custom_emotion()
+        status = c.status()
+        kind = job['kind']
         required_ids = self._required_ids(kind, payload)
         self._require_feedback(status, required_ids=required_ids, resume_hold=kind == 'stand')
         avoidance = status.get('obstacle_avoidance') or {}

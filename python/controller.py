@@ -2617,8 +2617,11 @@ class Controller:
         return True
 
     def _stop_custom_emotion_locked(self, reset_pose=True, cancel_sound=True,
-                                    bump_generation=True, reset_mouth=True):
+                                    bump_generation=True, reset_mouth=None):
         cur = self._active_emotion
+        if reset_mouth is None:
+            # A silent gesture never owned the beak; leave TTS lip-sync alone.
+            reset_mouth = not (cur or {}).get('silent', False)
         self._active_emotion = None
         self._emotion_upright_since = None
         if cancel_sound:
@@ -2677,6 +2680,8 @@ class Controller:
         if self._motion_mask_locked(fb, now) & required_mask != required_mask:
             return False
         if phase != 'walk':
+            return False
+        if self.battery_phase != 'normal':
             return False
         if self.kick_until or self.pick_active or self._roulade_on(now) or self.action_preparation:
             return False
@@ -2844,6 +2849,8 @@ class Controller:
             return {'ok': False, 'reason': 'unmapped emotion'}
         with self.lock:
             now = time.monotonic()
+            if self.battery_phase != 'normal':
+                return {'ok': False, 'reason': 'low battery'}
             if self._active_emotion is not None:
                 return {'ok': False, 'reason': 'emotion active'}
             last = self._last_reaction_at
