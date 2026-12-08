@@ -66,6 +66,11 @@ def voice_dispatch(method, path, body):
         return access.speech(**body)
     if method == 'POST' and path == '/cancel':
         return access.cancel('voice session suspended')
+    if method == 'POST' and path == '/emotion/reaction':
+        emotion = body.get('emotion')
+        if not isinstance(emotion, str) or not emotion or len(emotion) > 32:
+            raise ValueError('invalid emotion')
+        return access.react_emotion(emotion)
     if method == 'GET' and path == '/emotions':
         with access.lock:
             return {'emotions': controller.custom_emotions.list_metadata(),

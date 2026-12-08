@@ -502,6 +502,16 @@ class MotionAccess:
             self._manual_action_started()
             return reply
 
+    def react_emotion(self, emotion):
+        """Server reply emotion -> one silent gesture; never preempts motion."""
+        with self.lock:
+            if self._action_running() or self.pending:
+                return {'ok': False, 'reason': 'motion action active'}
+            c = self.controller
+            if c.mode not in ('policy', 'shadow'):
+                return {'ok': False, 'reason': 'not standing'}
+            return c.react_emotion(emotion)
+
     def web_stop_emotion(self, *, client_id=None, seq=None):
         with self.lock:
             if not self._accept_web_emotion_seq_locked(client_id, seq):
@@ -769,6 +779,11 @@ class MotionAccess:
         c._require_battery()
         status = c.status()
         kind = job['kind']
+        emotion = c._active_emotion
+        if (emotion is not None and emotion.get('silent')
+                and kind not in ('head', 'mouth')):
+            # A conversational gesture never blocks a deliberate action.
+            c.stop_custom_emotion()
         required_ids = self._required_ids(kind, payload)
         self._require_feedback(status, required_ids=required_ids, resume_hold=kind == 'stand')
         avoidance = status.get('obstacle_avoidance') or {}
@@ -1055,10 +1070,13 @@ class MotionAccess:
               and self.action['kind'] in ('mouth', 'pick', 'roulade', 'stand', 'sit', 'left_kick',
                                           'right_kick', 'custom_emotion')):
             self.speech_mouth.override('explicit action owns mouth')
-        elif getattr(self.controller, '_active_emotion', None) is not None:
-            self.speech_mouth.override('custom emotion owns mouth')
         else:
-            self.speech_mouth.tick(status)
+            emotion = getattr(self.controller, '_active_emotion', None)
+            if emotion is not None and not emotion.get('silent'):
+                self.speech_mouth.override('custom emotion owns mouth')
+            else:
+                # Silent gestures own the head only; TTS keeps the beak.
+                self.speech_mouth.tick(status)
 
     def _lease_status(self):
         c = self.controller

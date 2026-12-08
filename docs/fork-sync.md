@@ -158,3 +158,21 @@ MQTT 明文 1883、IoT 描述符关闭、提醒轮询、ToF fail-closed、vision
 
 **校验**：`python3 -m pytest -q tests/test_custom_emotions.py`（16 项、0 错误、
 13 项语音可用、WAV 全部可解码）；`provenance/fork-guards.json` 新增 10 条守卫。
+
+## 对话情绪手势（2026-12-08 追加）
+
+在情绪扩展之上新增“按语境自动做表情”，复用扩展包的头颈关键帧，**只动头、不出声**：
+
+- 触发：服务器 `xiaozhi-server` 每条回复会发送一次
+  `{"type":"llm","emotion":"happy"}`（由回复开头的 emoji 解析）。
+  `voice_application._on_incoming_json` 只认这类消息（`listen/thinking/neutral`
+  状态切换也会带 emotion，不能触发）。
+- 链路：语音进程 → 内部 IPC `POST /emotion/reaction` → `MotionAccess.react_emotion`
+  → `Controller.react_emotion`（映射表 `REACTION_EMOTIONS`，冷却 `REACTION_COOLDOWN_S=5`）。
+- 静音模式：`start_custom_emotion(name, silent=True)` 不播 WAV、不写 `self.mouth`，
+  因此可以和 TTS 对口型并行；结束也不清嘴。坐姿可用，站立时仍需站稳 1 秒。
+- 共存：手势不阻塞语音动作（收到 move/stand 等会先停手势）；摇杆/网页动作/摔倒/
+  低电压/滑行模式照常打断；用户点名 `PlayEmotion` 仍是出声完整版，优先于手势。
+- 服务端只改智能体提示词（要求每条回复开头一个贴合语气的 emoji），不改代码/镜像。
+- 守卫：`context-emotion-hook`、`context-emotion-route`、`context-emotion-silent`、
+  `context-emotion-coexist`。

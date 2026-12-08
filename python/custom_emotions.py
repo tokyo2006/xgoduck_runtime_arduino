@@ -630,6 +630,7 @@ class CustomEmotionManager:
             'elapsed_s': round(elapsed, 3),
             'remaining_s': round(remaining, 3),
             'sound': active.get('sound'),
+            'silent': bool(active.get('silent')),
             'audio_mode': active.get('audio_mode'),
             'stage': active.get('stage'),
             'fingerprint': spec.fingerprint,

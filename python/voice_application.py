@@ -9,6 +9,18 @@ from duck_sound import DuckSoundPlayer
 WAKE_CUE = Path(__file__).with_name('assets') / 'wake-hello.wav'  # 固定双声鸭叫
 
 
+def reaction_emotion_from_message(data):
+    """Reply emotion from the server's one-per-answer `llm` packet.
+
+    State transitions also use `emotion` (listen/thinking/neutral), so only
+    the `llm` message may drive a gesturing reaction.
+    """
+    if (isinstance(data, dict) and data.get('type') == 'llm'
+            and isinstance(data.get('emotion'), str) and data['emotion']):
+        return data['emotion']
+    return None
+
+
 def application_type(base, runtime):
     class DuckApplication(base):
         def __init__(self, config):
@@ -78,6 +90,9 @@ def application_type(base, runtime):
                 return super()._on_incoming_audio(payload, timestamp)
 
         def _on_incoming_json(self, data):
+            emotion = reaction_emotion_from_message(data)
+            if emotion is not None:
+                runtime.react_emotion(emotion)
             if data.get('type') == 'stt' and data.get('text'):
                 self.duck_sounds.cancel('new user speech')
             return super()._on_incoming_json(data)

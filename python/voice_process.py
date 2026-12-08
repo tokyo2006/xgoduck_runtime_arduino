@@ -135,6 +135,20 @@ class Runtime:
                 self.gate.release(token)
         return await asyncio.to_thread(offline)
 
+    def react_emotion(self, emotion):
+        """Forward the reply emotion to the motion process without blocking."""
+        if self.gate is None or self.app is None or not isinstance(emotion, str):
+            return
+
+        def send():
+            try:
+                request(self.motion_port, self.token, '/emotion/reaction',
+                        {'emotion': emotion}, timeout=1.5)
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(target=send, name='emotion-reaction', daemon=True).start()
+
     async def stop_session(self):
         self.mouth.stop()
         async with self.transition:

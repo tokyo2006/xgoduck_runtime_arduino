@@ -77,6 +77,20 @@ PLAY_DEAD_PUSH_RAMP_S = 0.22
 PLAY_DEAD_SAGITTAL_JOINTS = tuple(MOTOR_IDS.index(i) for i in (12, 13, 14, 22, 23, 24))
 PLAY_DEAD_KNEES = tuple(MOTOR_IDS.index(i) for i in (13, 23))
 EMOTION_AUDIO_WAIT_S = 1.5
+REACTION_COOLDOWN_S = 5.0
+# Server reply emotion (xiaozhi `llm.emotion`, from the reply's leading emoji)
+# -> bundled head-gesture emotion. Deliberately excludes seated/fall variants.
+REACTION_EMOTIONS = {
+    'happy': 'yes_fast',
+    'laughing': 'laugh', 'funny': 'laugh',
+    'sad': 'sad', 'crying': 'sad',
+    'angry': 'angry',
+    'surprised': 'mmh', 'shocked': 'mmh',
+    'thinking': 'curious', 'confused': 'curious',
+    'confident': 'defiant',
+    'silly': 'mock', 'winking': 'mock',
+    'loving': 'yes', 'kissy': 'yes', 'embarrassed': 'yes',
+}
 IMU_CALIBRATION_SETTLE_S = .5
 IMU_CALIBRATION_MAX_RETRIES = 10
 SITTING_CALIBRATION_RETRIES = 3
@@ -202,6 +216,7 @@ class Controller:
     _emotion_instance_seq = 0
     _last_emotion_audio_id = 0
     _emotion_upright_since = None
+    _last_reaction_at = None
     _emotion_sound_lock = None
     _emotion_sound_token = 0
     _emotion_sound_timer = None
@@ -2176,7 +2191,7 @@ class Controller:
                 selected = self.sitstand_policy
                 em = self._active_emotion
                 if em is not None:
-                    if self.sitstand_phase == 'sit' and em['spec'].sit:
+                    if self.sitstand_phase == 'sit' and (em['spec'].sit or em.get('silent')):
                         if self._sample_active_emotion_locked(now, fb, filt, valid, phase, mode, generation):
                             head, mouth = list(self.head), self.mouth
                     else:
@@ -2601,7 +2616,8 @@ class Controller:
         threading.Thread(target=fire, name='emotion-sound', daemon=True).start()
         return True
 
-    def _stop_custom_emotion_locked(self, reset_pose=True, cancel_sound=True, bump_generation=True):
+    def _stop_custom_emotion_locked(self, reset_pose=True, cancel_sound=True,
+                                    bump_generation=True, reset_mouth=True):
         cur = self._active_emotion
         self._active_emotion = None
         self._emotion_upright_since = None
@@ -2610,7 +2626,8 @@ class Controller:
         if reset_pose:
             self.twist = [0.0] * 3
             self.head = [0.0] * 4
-            self.mouth = 0.0
+            if reset_mouth:
+                self.mouth = 0.0
         if bump_generation:
             self.generation += 1
         if cur is not None:
@@ -2635,9 +2652,9 @@ class Controller:
         age = fb.command_age_us
         return isinstance(age, int) and 0 <= age <= 150000
 
-    def _emotion_required_mask(self, spec=None):
+    def _emotion_required_mask(self, spec=None, silent=False):
         mask = LEG_FEEDBACK_MASK | 0x3c00
-        if spec is None or spec.uses_mouth:
+        if not silent and (spec is None or spec.uses_mouth):
             mask |= 1 << MOTOR_IDS.index(34)
         return mask
 
@@ -2647,6 +2664,7 @@ class Controller:
 
     def _emotion_runtime_ok_locked(self, now, em, fb, filt, valid, phase, mode):
         spec = em['spec']
+        silent = bool(em.get('silent'))
         if mode == 'shadow':
             return fb is None or not fb.enabled
         if mode != 'policy' or fb is None:
@@ -2655,13 +2673,21 @@ class Controller:
             return False
         if not self._command_link_ok_locked(fb):
             return False
-        if self._motion_mask_locked(fb, now) != self._emotion_required_mask(spec):
+        required_mask = self._emotion_required_mask(spec, silent)
+        if self._motion_mask_locked(fb, now) & required_mask != required_mask:
             return False
         if phase != 'walk':
             return False
         if self.kick_until or self.pick_active or self._roulade_on(now) or self.action_preparation:
             return False
         angle = self.recovery.status().get('angle_deg')
+        if silent:
+            # Silent gestures may run seated; start/stand transitions are not
+            # allowed because the sit model owns the legs and head there.
+            if self.sitstand_phase == 'stand':
+                return False
+            limit = Recovery.FALL_DEG if self.sitstand_phase == 'sit' else Recovery.STAND_DEG
+            return not (isinstance(angle, (int, float)) and angle >= limit)
         if spec.sit:
             if self.sitstand_phase != 'sit':
                 return False
@@ -2692,15 +2718,21 @@ class Controller:
             em['motion_start_at'] = start = now
         sampled = spec.sample(now - start)
         if sampled is None:
-            self._stop_custom_emotion_locked(cancel_sound=False)
-            return [0.0] * 4, 0.0
+            self._stop_custom_emotion_locked(cancel_sound=False,
+                                             reset_mouth=not em.get('silent'))
+            return [0.0] * 4, self.mouth
         head, mouth = sampled
+        if em.get('silent'):
+            # Gesture only: never take the beak away from TTS lip-sync.
+            self.head = list(head)
+            em['stage'] = 'playing'
+            return head, self.mouth
         self.head = list(head)
         self.mouth = mouth
         em['stage'] = 'playing'
         return head, mouth
 
-    def _emotion_ready_locked(self, now, spec=None):
+    def _emotion_ready_locked(self, now, spec=None, silent=False):
         seated = bool(spec is not None and spec.sit)
         fb = self.feedback
         if self.mode == 'shadow':
@@ -2723,13 +2755,24 @@ class Controller:
             return False, '舵机尚未使能，请先让鸭子站起来。'
         if not self._command_link_ok_locked(fb):
             return False, '控制链路超时，请稍后再试。'
-        if self._motion_mask_locked(fb, now) != self._emotion_required_mask(spec):
-            return False, '部分关节反馈缺失（腿/头/嘴舵机），请稍后再试。'
+        required_mask = self._emotion_required_mask(spec, silent)
+        if self._motion_mask_locked(fb, now) & required_mask != required_mask:
+            return False, ('部分关节反馈缺失（腿/头舵机），请稍后再试。' if silent
+                           else '部分关节反馈缺失（腿/头/嘴舵机），请稍后再试。')
         if self.kick_until or self.pick_active or self._roulade_on(now) or self.action_preparation:
             return False, '等待当前动作结束。'
         if self.recovery.phase != 'walk':
             return False, '鸭子正在起身或恢复姿态，请等待站稳。'
-        if seated and self.sitstand_phase == 'sit':
+        if silent:
+            if self.sitstand_phase == 'stand':
+                return False, '鸭子正在起立，请等待完成。'
+            if self.sitstand_phase == 'sit':
+                limit = Recovery.FALL_DEG
+            else:
+                if not self._emotion_upright_stable(now):
+                    return False, '正在确认站稳，请稍等一秒后重试。'
+                limit = Recovery.STAND_DEG
+        elif seated and self.sitstand_phase == 'sit':
             limit = Recovery.FALL_DEG
         else:
             if seated and self.sitstand_phase == 'stand':
@@ -2744,13 +2787,17 @@ class Controller:
             return False, '鸭子倾斜，请先站稳。'
         return True, ''
 
-    def start_custom_emotion(self, name):
+    def start_custom_emotion(self, name, *, silent=False):
+        if not isinstance(silent, bool):
+            raise ValueError('silent must be a boolean')
         with self.lock:
             now = time.monotonic()
             spec = self.custom_emotions.get(name)
+            if silent and (spec.sit or spec.has_fall_stages):
+                raise ValueError('坐姿或装死表情不能作为对话手势。')
             if self._active_emotion is not None:
                 raise ValueError('另一个表情正在播放，请先停止。')
-            ready, reason = self._emotion_ready_locked(now, spec)
+            ready, reason = self._emotion_ready_locked(now, spec, silent)
             if not ready:
                 raise ValueError(reason)
             if spec.sit and self.mode == 'policy' and self.sitstand_phase == 'idle':
@@ -2765,15 +2812,20 @@ class Controller:
             em = dict(spec=spec, instance_id=instance_id, sound=rel_path, stage='preparing',
                       motion_start_at=None, audio_wait_deadline=now + EMOTION_AUDIO_WAIT_S,
                       audio_mode=None, started_at=now)
+            if silent:
+                em.update(silent=True, sound=None, motion_start_at=now,
+                          audio_wait_deadline=now, stage='playing')
+                rel_path = None
             self._active_emotion = em
             self.head = [0.0] * 4
-            self.mouth = 0.0
+            if not silent:
+                self.mouth = 0.0
             self.web_time = now
             self.policy_needs_reset = True
             if rel_path is not None:
                 self._schedule_emotion_sound(rel_path, spec.sound_at_s, instance_id=instance_id,
                                              label=f'emotion:{spec.name}')
-            else:
+            elif not silent:
                 em['motion_start_at'] = now
             print(f"[custom-emotions] start {spec.name} (instance {instance_id}, sit={spec.sit})", flush=True)
             return dict(ok=True, name=spec.name, instance_id=instance_id, sound=rel_path,
@@ -2781,8 +2833,29 @@ class Controller:
 
     def stop_custom_emotion(self):
         with self.lock:
-            stopped = self._stop_custom_emotion_locked()
+            reset_mouth = not (self._active_emotion or {}).get('silent', False)
+            stopped = self._stop_custom_emotion_locked(reset_mouth=reset_mouth)
             return dict(ok=True, stopped=stopped)
+
+    def react_emotion(self, emotion):
+        """One silent head gesture for the reply emotion the server reported."""
+        name = REACTION_EMOTIONS.get(emotion) if isinstance(emotion, str) else None
+        if name is None:
+            return {'ok': False, 'reason': 'unmapped emotion'}
+        with self.lock:
+            now = time.monotonic()
+            if self._active_emotion is not None:
+                return {'ok': False, 'reason': 'emotion active'}
+            last = self._last_reaction_at
+            if last is not None and now - last < REACTION_COOLDOWN_S:
+                return {'ok': False, 'reason': 'cooldown'}
+            try:
+                reply = self.start_custom_emotion(name, silent=True)
+            except ValueError as exc:
+                return {'ok': False, 'reason': str(exc)}
+            self._last_reaction_at = now
+            print(f'[custom-emotions] reaction {emotion} -> {name}', flush=True)
+            return reply
 
     def reload_custom_emotions(self):
         with self._emotion_reload_lock:

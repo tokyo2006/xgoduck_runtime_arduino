@@ -206,6 +206,44 @@
         "custom-emotion-stop"
       ],
       "reason": "控制页情绪卡片容器"
+    },
+    {
+      "name": "context-emotion-hook",
+      "file": "python/voice_application.py",
+      "contains": [
+        "reaction_emotion_from_message",
+        "runtime.react_emotion"
+      ],
+      "reason": "对话情绪手势：只认服务器 llm 消息里的 emotion（状态切换也会发 emotion）"
+    },
+    {
+      "name": "context-emotion-route",
+      "file": "python/main.py",
+      "contains": [
+        "/emotion/reaction",
+        "access.react_emotion"
+      ],
+      "reason": "语音进程把回复情绪转给运动进程"
+    },
+    {
+      "name": "context-emotion-silent",
+      "file": "python/controller.py",
+      "contains": [
+        "REACTION_EMOTIONS",
+        "REACTION_COOLDOWN_S",
+        "silent=True",
+        "def react_emotion"
+      ],
+      "reason": "静音手势模式：只动头、不出声、不抢 TTS 的嘴"
+    },
+    {
+      "name": "context-emotion-coexist",
+      "file": "python/motion_access.py",
+      "contains": [
+        "def react_emotion",
+        "emotion.get('silent')"
+      ],
+      "reason": "手势与 TTS 对口型、行走/动作共存和抢占规则"
     }
   ]
 }
