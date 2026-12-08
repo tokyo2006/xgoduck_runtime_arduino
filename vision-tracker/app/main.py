@@ -206,6 +206,9 @@ def main(argv=None):
 
             cmd: Command = servo.step(bbox, tof_mm, period)
             if driving:
+                # 先补一次租约，再发本帧速度；检测慢的时候也不会让板端超时归零
+                if hasattr(driver, 'keepalive'):
+                    driver.keepalive()
                 driver.drive(Twist(cmd.forward, cmd.lateral, cmd.yaw))
 
             if args.preview or args.record or args.serve:

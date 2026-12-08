@@ -121,6 +121,9 @@ class Application:
         wake_cfg = config.get("wakeword", {})
         self._shared_wake_capture = bool(wake_cfg.get("shared_capture"))
         self._wake_interrupt_enabled = self._shared_wake_capture and bool(wake_cfg.get("interrupt_playback"))
+        # 服务端在开始推点播歌曲时会发 {"type":"music","state":"start"}；
+        # 只有音乐播放期间才允许"疑似唤醒就压低音量"，TTS 回复不允许。
+        self._music_mode = False
         self._wake_audio_lock = threading.Lock()
         self._wake_buffer = None
         self._wake_buffer_full = False
@@ -330,7 +333,7 @@ class Application:
 
     def _on_near_wake(self, score):
         """播放中出现接近阈值的分数：临时压低喇叭，让唤醒词穿透音乐。"""
-        if self.state != DeviceState.SPEAKING:
+        if self.state != DeviceState.SPEAKING or not self._music_mode:
             return
         duck = self.config.get('duck_output_volume')
         if not duck:
@@ -714,6 +717,7 @@ class Application:
             # to the raw near-end, so playback no longer forces AEC on.
             self.audio.wake_echo_cancel = keep_wake_echo
         if state != DeviceState.SPEAKING:
+            self._music_mode = False
             unduck = self.config.get('unduck_output_volume')
             if unduck:
                 try:
@@ -889,7 +893,10 @@ class Application:
         if self._closing:
             return
         msg_type = data.get("type", "")
-        if msg_type == "tts":
+        if msg_type == "music":
+            self._music_mode = str(data.get("state", "")) == "start"
+            print(f"[app] 音乐模式: {self._music_mode}", flush=True)
+        elif msg_type == "tts":
             self._handle_tts(data)
         elif msg_type == "stt":
             text = data.get("text", "")

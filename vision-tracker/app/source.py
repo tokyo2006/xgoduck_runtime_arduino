@@ -2,6 +2,7 @@
 without a duck on the network."""
 import threading
 import time
+import secrets
 from dataclasses import dataclass
 
 import requests
@@ -153,9 +154,12 @@ class CockpitDriver:
     and retry once, so a slow tick never leaves the duck walking.
     """
 
-    def __init__(self, motion_url, controller_id, timeout=2.0):
+    def __init__(self, motion_url, controller_id=None, timeout=2.0):
         self.motion_url = motion_url
-        self.controller_id = controller_id
+        # 板端按 controller_id 记忆递增序号；进程重启后沿用同一个 id 会被判
+        # "Cockpit command retired."，所以每次启动生成新的 24 位十六进制 id。
+        self._configured_id = controller_id
+        self.controller_id = secrets.token_hex(12)
         self.timeout = timeout
         self._sequence = 0
         self._begun = False
@@ -178,27 +182,61 @@ class CockpitDriver:
             raise RuntimeError(f"motion {kind} failed: {resp.status_code} {resp.text[:120]}")
         return resp.json()
 
-    def begin(self):
-        # 跟随前先确保站立：坐着的时候 drive 会被拒。
+    # 板端 cockpit 摇杆上限（walk 模式）：vx, vy, wz
+    LIMITS = (0.15, 0.3, 1.0)
+
+    def _status(self):
+        url = self.motion_url.replace('/api/cockpit/motion', '/api/status')
         try:
-            self._post("stand")
-            time.sleep(3.0)
+            return self.session.get(url, timeout=2).json()
         except Exception:
-            pass
+            return {}
+
+    def begin(self):
+        # 只有没站稳时才起身；走路过程中再发 stand 会让双足失去平衡。
+        status = self._status()
+        if status.get('mode') not in ('hold', 'policy') or status.get('enabled') is not True:
+            try:
+                self._post("stand")
+                time.sleep(3.0)
+            except Exception:
+                pass
         self._begun = True
-        return self._post("begin")
+        # 板端要求 begin 也带完整 twist，否则返回 400 Cockpit joystick input exceeds bounds
+        return self._post("begin", [0.0, 0.0, 0.0])
 
     def drive(self, twist):
-        payload = [twist.forward, twist.lateral, twist.yaw]
+        values = (twist.forward, twist.lateral, twist.yaw)
+        payload = [max(-limit, min(limit, float(value))) for value, limit in zip(values, self.LIMITS)]
         if not self._begun:
             self.begin()
+        self._last_payload = payload
+        self._last_drive = time.monotonic()
         try:
             return self._post("drive", payload)
         except RuntimeError as exc:
-            if "timed out" not in str(exc).lower():
+            message = str(exc).lower()
+            if "retired" in message:
+                # 旧 id 的序号已被板端记住：换一个全新会话再试。
+                self.controller_id = secrets.token_hex(12)
+                self._sequence = 0
+                self._begun = False
+            elif "timed out" not in message:
                 raise
             self.begin()
             return self._post("drive", payload)
+
+    def keepalive(self):
+        """两次检测之间补发上一帧的速度，保持 0.4s 租约不过期。"""
+        if not self._begun or not getattr(self, '_last_payload', None):
+            return
+        if time.monotonic() - getattr(self, '_last_drive', 0.0) < 0.2:
+            return
+        try:
+            self._last_drive = time.monotonic()
+            self._post("drive", self._last_payload)
+        except Exception:
+            pass
 
     def release(self):
         if not self._begun:

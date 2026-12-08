@@ -46,10 +46,12 @@ class Servo:
         self.limits = limits or Limits()
         self._lost_for = 0.0
         self._last_forward = 0.0
+        self._last_yaw = 0.0
 
     def reset(self):
         self._lost_for = 0.0
         self._last_forward = 0.0
+        self._last_yaw = 0.0
 
     def step(self, bbox, tof_mm, dt):
         """bbox: (cx, cy, w, h) normalized, or None when the target is missing."""
@@ -79,16 +81,27 @@ class Servo:
             forward = -lim.back_speed
 
         # Range guard: the ToF is what actually stops the duck, camera size is a proxy.
+        # 双足后退很不稳，这里只减速/停车，绝不倒车。
         if forward > 0 and tof_mm is not None:
             if tof_mm < lim.stop_tof_mm:
-                forward = -lim.back_speed
+                forward = 0.0
             elif tof_mm < lim.min_tof_mm:
                 forward = 0.0
+        if forward < 0:
+            forward = 0.0
 
         return self._slew(Command(forward=forward, yaw=yaw))
 
     def _slew(self, cmd: Command) -> Command:
         lim = self.limits
+        # 转向也做斜率限制，避免一帧左一帧右
+        delta_yaw = cmd.yaw - self._last_yaw
+        max_yaw_delta = getattr(lim, 'max_yaw_delta', 0.2)
+        if delta_yaw > max_yaw_delta:
+            cmd.yaw = self._last_yaw + max_yaw_delta
+        elif delta_yaw < -max_yaw_delta:
+            cmd.yaw = self._last_yaw - max_yaw_delta
+        self._last_yaw = cmd.yaw
         delta = cmd.forward - self._last_forward
         if delta > lim.max_forward_delta:
             cmd.forward = self._last_forward + lim.max_forward_delta
