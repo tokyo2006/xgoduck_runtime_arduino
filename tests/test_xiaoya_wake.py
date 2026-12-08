@@ -67,29 +67,19 @@ class XiaoyaModelTest(unittest.TestCase):
             for sequence in range(1, 35):
                 feed(sequence, 1, clock)
 
-        manager._mel_ring = np.zeros((197, 32), dtype=np.float32)
-
-        last_ring = {}
-
-        def update_mel(ring, new_audio, rebase):
+        def predict(window):
             nonlocal clock
-            last_ring['ring'] = ring
-            if 'scored' not in last_ring:
-                last_ring['scored'] = 0
-            if last_ring['scored'] == 0:
+            windows.append(np.round(window * 32768).astype(int))
+            if len(windows) == 1:
                 # Simulate seven callbacks queued while inference is delayed.
                 for index in range(1, 8):
                     feed(34 + index, 2 if index <= 5 else 3, index * .06)
                 clock = .81
-
-        def score():
-            windows.append(np.round(last_ring['ring'] * 32768).astype(int))
-            last_ring['scored'] = len(windows)
-            return 0. if len(windows) == 1 else 1.
+                return 0.
+            return 1.
 
         manager._on_ready = fill_window
-        manager._update_mel = update_mel
-        manager._score_stream = score
+        manager._predict = predict
         with patch('time.monotonic', side_effect=lambda: clock), \
              patch('time.sleep', side_effect=lambda _: setattr(manager, '_running', False)):
             manager._listen_loop()
@@ -191,10 +181,8 @@ class XiaoyaModelTest(unittest.TestCase):
         m = self.manager_type(model_path=str(MODEL), input_scale=1., threshold=.5,
                               stride_duration=.08, cooldown_sec=2., on_wakeup=woke)
         m._load_model = Mock(return_value=True)
+        m._predict = Mock(side_effect=[.49, .50])
         m._running = True
-        m._mel_ring = np.zeros((197, 32), dtype=np.float32)
-        m._update_mel = Mock()
-        m._score_stream = Mock(side_effect=[.49, .50])
         def stream(**cfg):
             self.assertEqual(cfg['blocksize'], 1280)
             context = Mock()
@@ -207,8 +195,8 @@ class XiaoyaModelTest(unittest.TestCase):
         fake = SimpleNamespace(InputStream=stream, default=SimpleNamespace(device=None))
         with patch.dict(sys.modules, sounddevice=fake):
             m._listen_loop()
-        self.assertEqual(m._score_stream.call_count, 2)
-        self.assertEqual(m._update_mel.call_args.args[0].shape, (32000,))
+        self.assertEqual(m._predict.call_count, 2)
+        self.assertEqual(m._predict.call_args.args[0].shape, (32000,))
         woke.assert_called_once()
 
     def test_reused_embeddings_match_full_graph_across_sliding_windows_and_level_changes(self):
@@ -228,7 +216,7 @@ class XiaoyaModelTest(unittest.TestCase):
             expected = m._model['cls_session'].run(None, {
                 m._model['cls_input']:full[-16:][None, :, :]})[0][0, 0]
             self.assertAlmostEqual(m._predict(chunk), float(expected), places=5)
-            self.assertLessEqual(len(m._embedding_cache), 64)
+            self.assertLessEqual(len(m._embedding_cache), 32)
         self.assertGreater(m._embedding_cache_hits, 0)
         self.assertLess(m._embedding_cache_misses, 13*16/2)
 
@@ -477,7 +465,7 @@ async def check(auto_interrupt, echo_available):
     app = Application(dict(enable_wakeword=True, enable_robot=False, enable_camera=False,
         enable_aec=auto_interrupt, ambient_sound={'enabled':False},
         provisioned_mqtt={'endpoint':'test'},
-        wakeword=dict(wakeword, interrupt_playback=True)))
+        wakeword=dict(wakeword, interrupt_playback=True, playback_threshold=.30)))
     app.start_chat = AsyncMock()
     offset = 100 if echo_available else 0
     aec = Mock(available=echo_available, sub_frame_size=160)
@@ -573,10 +561,12 @@ async def check(auto_interrupt, echo_available):
             await feed(75, 76)
             assert sent() == before_cue
             release_listen.set()
-            await until(lambda: app.state == 'listening' and not app.audio.wake_echo_cancel)
-            assert sent()[len(before_cue):] == [75 + offset, 76 + offset], sent()
+            await until(lambda: app.state == 'listening' and app._wake_buffer is None and not app.audio.wake_echo_cancel)
+            assert sent()[len(before_cue):] == ([75 + offset, 76 + offset] if auto_interrupt else [75, 76]), sent()
             await feed(77)
             await until(lambda: sent()[-1] == (177 if auto_interrupt else 77))
+            if echo_available and not auto_interrupt:
+                aec.process.assert_not_called()
             protocol.send_abort_speaking.assert_awaited_once()
             protocol.send_start_listening.assert_awaited_once()
             assert app.wakeword._thread is detector and detector.is_alive()
@@ -640,7 +630,7 @@ async def check():
                 try:
                     profile = app.config['wakeword']
                     assert profile['shared_capture'] is True
-                    assert profile.get('playback_threshold') == (.30 if model == 'xiaoya.onnx' else None)
+                    assert profile.get('playback_threshold') == (.50 if model == 'xiaoya.onnx' else None)
                     assert app._wake_word() == config.region_status()['wake_phrase'] == phrase
                     if model is None:
                         assert 'model_path' not in profile and 'input_scale' not in profile

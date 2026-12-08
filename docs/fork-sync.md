@@ -109,3 +109,19 @@ arduino-app-cli app start "$PWD"
 ```
 
 服务端：镜像回退到上一个 `xiaozhi-server-persona:*` tag 即可，配置在 `data/.config.yaml`。
+
+## 0.3.10 之后由上游取代的补丁
+
+0.3.10 重写了语音栈（纯 C NEON INT8 唤醒引擎、DTLN-AEC、360ms 预缓冲、15s 播报看门狗），
+以下我们自己的补丁已被上游实现取代并从守卫清单移除：
+
+| 被取代的补丁 | 上游替代 |
+|---|---|
+| 增量 mel（省 CPU） | 新引擎自带 80ms 增量 FFT，单窗 ~20ms |
+| 疑似唤醒闪避 + 音乐模式 | DTLN-AEC + 原始近端喂流（打断更稳） |
+| 播报看门狗 1800s 上限 | `speaking_no_audio_timeout_s`（15s 无音频，不影响长音频） |
+| 音量 duck（混音器临时压低） | 不再需要 |
+
+仍然保留的 fork 功能：固定鸭叫唤醒音、唤醒增益（待 0.3.10 实机验证是否仍需要）、
+MQTT 明文 1883、IoT 描述符关闭、提醒轮询、ToF fail-closed、vision-tracker、时区。
+

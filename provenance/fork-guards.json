@@ -9,97 +9,82 @@
     {
       "name": "wake-cue-wiring",
       "file": "python/voice_application.py",
-      "contains": ["wake-hello.wav"],
+      "contains": [
+        "wake-hello.wav"
+      ],
       "reason": "上游 voice_application.py 写死 wake-duck.wav，会把鸭叫换成假鸭叫"
     },
     {
       "name": "wake-feed-gain",
       "file": "python/voice_application.py",
-      "contains": ["target = 2000.0", "_gain_wrapped"],
+      "contains": [
+        "target = 2000.0",
+        "_gain_wrapped"
+      ],
       "reason": "USB 麦克风电平只有 ~200，上游没有增益，唤醒分会掉到 0.02"
     },
     {
       "name": "mqtt-plain-1883",
       "file": "python/vendor/luwu_os/apps/voice_chat/mqtt_udp_protocol.py",
-      "contains": ["s.get(\"tls\", port == 8883)"],
+      "contains": [
+        "s.get(\"tls\", port == 8883)"
+      ],
       "reason": "自建网关是明文 1883；上游默认 TLS，合并后连不上"
     },
     {
       "name": "abort-publish-result",
       "file": "python/vendor/luwu_os/apps/voice_chat/mqtt_udp_protocol.py",
-      "contains": ["return await self.send_text(json.dumps(message))"],
+      "contains": [
+        "return await self.send_text(json.dumps(message))"
+      ],
       "reason": "丢失返回值后 `if not await send_abort_speaking()` 永远成立，打断后直接回 idle"
     },
     {
       "name": "iot-descriptors-off",
       "file": "python/vendor/luwu_os/apps/voice_chat/application.py",
-      "contains": ["SEND_IOT_DESCRIPTORS = False"],
+      "contains": [
+        "SEND_IOT_DESCRIPTORS = False"
+      ],
       "reason": "MCP 已覆盖全部能力，重复上报 IoT 描述符会让工具数翻倍"
-    },
-    {
-      "name": "playback-near-miss-duck",
-      "file": "python/vendor/luwu_os/apps/voice_chat/application.py",
-      "contains": ["_on_near_wake"],
-      "reason": "播放中分数接近阈值时压低音乐，否则大声的歌喊不醒"
-    },
-    {
-      "name": "speaking-guard",
-      "file": "python/vendor/luwu_os/apps/voice_chat/application.py",
-      "contains": ["_speaking_guard", "1800"],
-      "reason": "上游没有播报卡死兜底；1800 秒上限保证长音频不被 3 分钟截断"
-    },
-    {
-      "name": "incremental-mel",
-      "file": "python/vendor/luwu_os/apps/ai/wakeword_manager.py",
-      "contains": ["_update_mel", "incremental_mel"],
-      "reason": "增量 mel 把单次推理从 60-120ms 降到 30ms，唤醒线程 CPU 减半"
-    },
-    {
-      "name": "near-miss-hook",
-      "file": "python/vendor/luwu_os/apps/ai/wakeword_manager.py",
-      "contains": ["on_near_miss"],
-      "reason": "闪避依赖检测器把 0.04~阈值 的分数上报"
     },
     {
       "name": "tof-fail-closed",
       "file": "python/forward_avoidance.py",
-      "contains": ["FAULT_GRACE_S"],
+      "contains": [
+        "FAULT_GRACE_S"
+      ],
       "reason": "ToF 失效即停的 fail-closed 逻辑，上游没有"
     },
     {
       "name": "tof-set-enabled",
       "file": "python/forward_avoidance.py",
-      "contains": ["def set_enabled"],
+      "contains": [
+        "def set_enabled"
+      ],
       "reason": "上游 main.py 的 /api/tof/avoidance 需要这个接口"
     },
     {
       "name": "reminder-loop",
       "file": "python/voice_process.py",
-      "contains": ["_reminder_loop"],
+      "contains": [
+        "_reminder_loop"
+      ],
       "reason": "提醒轮询是我们加的功能，上游没有"
     },
     {
       "name": "interrupt-playback",
       "file": "python/voice_process.py",
-      "contains": ["interrupt_playback=True"],
+      "contains": [
+        "interrupt_playback=True"
+      ],
       "reason": "播放中唤醒打断的总开关"
-    },
-    {
-      "name": "duck-callbacks",
-      "file": "python/voice_process.py",
-      "contains": ["duck_output_volume=self.volume.duck"],
-      "reason": "播放中闪避需要把音量控制回调注入应用"
-    },
-    {
-      "name": "volume-duck",
-      "file": "python/audio_devices.py",
-      "contains": ["def duck("],
-      "reason": "临时压低混音器（不写配置）的实现"
     },
     {
       "name": "timezone",
       "file": "python/main.py",
-      "contains": ["Asia/Shanghai"],
+      "contains": [
+        "Asia/Shanghai"
+      ],
       "reason": "板端时区固定为 Asia/Shanghai"
     },
     {

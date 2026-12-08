@@ -1,24 +1,17 @@
 """Second App process: headless AI Chat Pro plus the unchanged media HTTP API."""
 import asyncio
-import base64
-import contextlib
-import io
 import json
+import contextlib
 import os
-os.environ.setdefault('TZ', 'Asia/Shanghai')
-import time as _time
-_time.tzset()
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 import urllib.parse
-import time
-import wave
 from binding_prompt import BINDING_SAMPLE_RATE, binding_pcm
-from duck_sound import DuckSoundPlayer
 from voice_application import application_type
 from app_paths import DATA, PRIVATE, VENDOR, private_directory
 from voice_config import VoiceConfig, wake_profile
@@ -28,6 +21,7 @@ from onboarding import Onboarding, ota_url
 from speech_mouth import SpeechMouthPublisher
 from mouth_ipc import MouthSender
 from connection_sounds import ConnectionSounds
+from duck_sound import DuckSoundPlayer
 from capture_channels import CaptureChannels, hardware_channels
 from audio_devices import capture_capabilities, aec_playback_transform
 
@@ -50,11 +44,10 @@ class Runtime:
         self.info = dict(state='starting', message='', bound=None)
         self.next_attempt = 0.
         self.session_settings = None
+        self._applied_aec = None
         self.audio_ready = False
         self.capture_channels = CaptureChannels()
         self.connection_sounds = ConnectionSounds(self.play_connection_sound)
-        self.record_lock = threading.Lock()
-        self.record_state = None
 
     def update(self, **values):
         with self.info_lock:
@@ -205,33 +198,34 @@ class Runtime:
         (private_directory() / 'language.ini').write_text(cfg['language'])
         self.capture_channels = CaptureChannels(channels, cfg['input_channel_mode'])
         wake_phrase, wakeword = wake_profile(cfg)
-        if cfg['enable_aec'] and wakeword.get('threshold'):
-            # AEC 近端音频有失真，唤醒分数被压低（实测峰值 0.28），放宽阈值
-            wakeword['threshold'] = min(float(wakeword['threshold']), 0.20)
         app = DuckApplication(dict(ota_url=ota_url(cfg), enable_wakeword=cfg['enable_wakeword'] and self.audio_ready,
             enable_aec=cfg['enable_aec'], enable_camera=cfg['enable_camera'], enable_robot=True,
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
             provisioned_bound=self.onboarding.bound, **audio_options,
             send_wake_word_data=False, auto_start_chat=False, ambient_sound={'enabled': False},
             audio=dict(output_sample_rate=16000, input_device=input_index, output_device=output_index,
-                       input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=1000, aec_ref_delay_ms=500),
+                       input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=360, aec_ref_delay_ms=600),
             wakeword=dict(wakeword, interrupt_playback=True), wake_phrase=wake_phrase,
-            duck_output_volume=self.volume.duck, unduck_output_volume=self.volume.unduck,
             input_transform=capture_gain.pcm,
             output_transform=aec_playback_transform(self.volume, cfg['aec_output_headroom_db'],
-                lambda: (app.audio is not None and app.audio.aec_enabled
-                         and app.audio._capture_enabled and app.audio.input_stream is not None)),
+                lambda: (app.audio is not None and (app.audio.aec_enabled or app.audio.wake_echo_cancel)
+                         and app.audio._capture_enabled and app.audio.input_stream is not None),
+                knee_volume=30),
             input_downmix=self.capture_channels.pcm,
             tts_mouth_enabled=cfg['tts_mouth_enabled'], output_observer=self.mouth.observe,
-            output_reset_observer=self.mouth.stop,
+            output_reset_observer=self.mouth.stop, output_stall_observer=self._on_output_stall,
             robot_factory=lambda: DuckThing(self.motion_port, self.token, self.config, session=session_id,
                                             sound_player=lambda kind: app.mcp_quack(kind)),
-            vision_factory=lambda device, client: USBVision(device, client, self.bench),
-            light_setter=self.bench.set_camera_light,
-            light_status=self.bench.camera_light_status))
+            vision_factory=lambda device, client: USBVision(device, client, self.bench)))
         app.status_callback = lambda state, text: self.update(state=state, message=text, bound=app.bound)
         app._duck_session = session_id
         return app
+
+    @staticmethod
+    def _on_output_stall(stall_ms):
+        print(f'[voice] USB speaker ALSA stream wedged for {stall_ms:.0f}ms; '
+              'exiting (75) so kernel releases card and supervisor restarts voice.', flush=True)
+        os._exit(75)
 
     async def chat_session(self, cfg):
         url = ota_url(cfg)
@@ -260,38 +254,8 @@ class Runtime:
             self.update(state='idle' if self.audio_ready else 'waiting_audio',
                 message='Listening for the wake word.' if self.audio_ready else
                         'MCP service running; waiting for USB microphone and speaker.', bound=app.bound)
-            last_wake_retry = 0.0
-            idle_since = None
             while True:
                 await asyncio.sleep(2)
-                # 兜底：音频早已播完但状态还停在 speaking（长 TTS 后偶发），
-                # 超过 3 秒就强制收尾，避免整机"卡死"。
-                try:
-                    if getattr(app, 'state', None) is not None and str(app.state).endswith('SPEAKING'):
-                        audio = getattr(app, 'audio', None)
-                        if audio is not None and audio.is_playback_idle():
-                            idle_since = idle_since or time.monotonic()
-                            if time.monotonic() - idle_since > 3:
-                                app._back_to_idle()
-                                idle_since = None
-                                print('[voice] 播报状态超时，已强制回到待命', flush=True)
-                        else:
-                            idle_since = None
-                except Exception:
-                    idle_since = None
-                # 自愈：启动瞬间音频设备可能被占用，唤醒模型加载失败后不会自己重试。
-                # 只要音频就绪但唤醒词仍为空，就每 10 秒重试一次。
-                if (cfg['enable_wakeword'] and self.audio_ready
-                        and getattr(app, 'wakeword', None) is None
-                        and time.monotonic() - last_wake_retry > 10):
-                    last_wake_retry = time.monotonic()
-                    try:
-                        app._init_wakeword()
-                        if getattr(app, 'wakeword', None) is not None:
-                            print('[voice] 唤醒词检测已恢复', flush=True)
-                            self.update(state='idle', message='Listening for the wake word.')
-                    except Exception as exc:
-                        print('[voice] 唤醒词重试失败:', type(exc).__name__, flush=True)
                 if before != ([(c['key'], c['card']) for c in usb_audio_cards()], self.bench.camera_path()):
                     self.update(state='waiting_audio', message='USB audio/video changed; reopening devices.')
                     return
@@ -312,7 +276,6 @@ class Runtime:
             self.audio_ready = False
             self.next_attempt = time.monotonic() + 5
 
-
     def dispatch(self, method, path, body):
         if method == 'GET' and path == '/status':
             return self.status()
@@ -322,6 +285,9 @@ class Runtime:
             if not isinstance(body, dict) or set(body) != {'cloud_region'}:
                 raise ValueError('Select cn or global.')
             return self.config.select_region(body['cloud_region'])
+        if method == 'POST' and path == '/battery-warning':
+            self.bench.play_battery_warning(reminder=body.get('reminder') is True)
+            return {'ok': True}
         if method == 'POST' and path == '/duck-call':
             kind = body.get('kind')
             DuckSoundPlayer.validate(kind)
@@ -332,14 +298,10 @@ class Runtime:
                 return app.duck_sounds.call(kind)
             self.bench.audio_start('playing', source=f'duck-{kind}')
             return {'ok': True}
-        if method == 'POST' and path == '/battery-warning':
-            self.bench.play_battery_warning()
-            return {'ok': True}
         if method == 'POST' and path == '/stop':
             self.loop.call_soon_threadsafe(self.stop.set)
             return {'ok': True}
         raise ValueError('Unknown voice IPC route')
-
 
     def _reminder_loop(self):
         device = os.environ.get('DUCK_DEVICE_ID', '') or getattr(self.app, 'device_id', '')
@@ -383,25 +345,11 @@ class Runtime:
                 print('[reminder] poll error:', type(exc).__name__, exc, flush=True)
                 continue
 
-    async def _wait_for_clock(self, timeout=12.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if time.time() > 1735689600:  # 2025-01-01
-                return
-            await asyncio.sleep(0.5)
-        print('[voice] clock not synced yet; continuing', flush=True)
-
     async def run(self):
         self.loop = asyncio.get_running_loop()
-        await self._wait_for_clock()
         from voice_media import AudioGate, MediaBench, start_media
         self.gate = AudioGate(self)
         self.bench = MediaBench(self.config, self.volume, self.gate)
-        try:
-            if (self.config.get() or {}).get('camera_warm_enabled', True):
-                threading.Thread(target=self.bench.camera_warm_start, daemon=True).start()
-        except Exception as exc:
-            print('[camera] warm start failed:', exc, flush=True)
         media, media_thread = start_media(self.bench, int(os.environ.get('DUCK_MEDIA_PORT', 9528)))
         threading.Thread(target=self._reminder_loop, daemon=True).start()
         ipc = JsonServer(int(os.environ.get('DUCK_VOICE_PORT', 9530)), self.token, self.dispatch)
@@ -417,12 +365,24 @@ class Runtime:
                     onboarding_task.result()
                     raise RuntimeError('Onboarding lifecycle stopped unexpectedly.')
                 settings = ({k: v for k, v in cfg.items()
-                             if k not in ('volume', 'voice_motion_enabled', 'remote_motion_enabled')},
+                             if k not in ('volume', 'voice_motion_enabled', 'remote_motion_enabled', 'enable_aec')},
                             self.onboarding.generation)
                 if settings != self.session_settings:
                     await self.stop_session()
                     self.session_settings = settings
+                    self._applied_aec = cfg['enable_aec']
                     self.next_attempt = 0
+                elif (self.app is not None and not getattr(self.app, '_closing', False)
+                      and cfg['enable_aec'] != self._applied_aec):
+                    want_aec = bool(cfg['enable_aec'])
+                    self._applied_aec = want_aec
+                    if bool(getattr(self.app, 'aec_enabled', want_aec)) != want_aec:
+                        apply_aec = getattr(self.app, 'apply_aec_enabled', None)
+                        if callable(apply_aec):
+                            try:
+                                apply_aec(want_aec)
+                            except Exception as exc:
+                                print(f'[voice] Live AEC toggle failed: {exc}', flush=True)
                 setup = self.onboarding.snapshot()
                 cloud_ready = self.onboarding.ready_for(ota_url(cfg))
                 cloud_connected = bool(cloud_ready and self.app is not None and self.app.bound is True
@@ -474,6 +434,8 @@ class Runtime:
 
 
 def main():
+    # Bound GIL handoff latency between media HTTP/camera threads and voice/wakeword threads.
+    sys.setswitchinterval(0.001)
     os.umask(0o077)
     private_directory()
     os.environ.update(LUWU_ROOT=str(VENDOR), DUCK_VOICE_STATE_DIR=str(PRIVATE),

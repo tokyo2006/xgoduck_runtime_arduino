@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import threading
-import time
 import uuid
 from pathlib import Path
 from app_paths import DATA, PRIVATE, private_directory
@@ -170,76 +169,6 @@ class Volume:
         settings = config.get()
         self.value = settings['volume']
         self.boost = 10 ** (settings['output_gain_db'] / 20)
-        # 播放中"疑似唤醒词"时临时压低喇叭，让唤醒词能穿透音乐
-        self._ducking = False
-        self._duck_base = self.value
-        self._duck_level = None
-        self._duck_deadline = 0.0
-        self._duck_thread = None
-
-    DUCK_LEVEL = 30
-    DUCK_HOLD_S = 4.0
-
-    def _set_hardware_level(self, value):
-        """只改混音器音量，不写配置文件。"""
-        try:
-            settings = self.config.get()
-            output = select_audio(self.cards(), 'output', settings['output_device'])
-        except Exception:
-            output = None
-        if not output:
-            return
-        for control in ('Speaker', 'PCM', 'Master', 'Headphone'):
-            try:
-                self.run(['amixer', '-c', output['card'], 'sset', control, f'{value}%', 'unmute'],
-                         check=True, capture_output=True, text=True, timeout=3)
-                return
-            except (OSError, subprocess.SubprocessError):
-                continue
-
-    def duck(self, value=None, hold_ms=None):
-        """临时压低音量供唤醒词穿透；到点或 unduck() 时恢复原值。"""
-        level = self.DUCK_LEVEL if value is None else max(0, min(100, int(value)))
-        hold = self.DUCK_HOLD_S if hold_ms is None else max(.2, hold_ms / 1000.)
-        with self.lock:
-            if not self._ducking:
-                self._duck_base = self.value
-                self._ducking = True
-                if self._duck_thread is None or not self._duck_thread.is_alive():
-                    self._duck_thread = threading.Thread(
-                        target=self._duck_watch, name='volume_duck', daemon=True)
-                    self._duck_thread.start()
-            self._duck_deadline = time.monotonic() + hold
-            changed = self._duck_level != level
-            self._duck_level = level
-            self.value = level
-        if changed:
-            self._set_hardware_level(level)
-
-    def unduck(self):
-        with self.lock:
-            if not self._ducking:
-                return
-            base = self._duck_base
-            self._ducking = False
-            self._duck_level = None
-            self.value = base
-        self._set_hardware_level(base)
-
-    def _duck_watch(self):
-        while True:
-            time.sleep(.1)
-            with self.lock:
-                if not self._ducking:
-                    return
-                if time.monotonic() < self._duck_deadline:
-                    continue
-                base = self._duck_base
-                self._ducking = False
-                self._duck_level = None
-                self.value = base
-            self._set_hardware_level(base)
-            return
 
     def apply(self, value=None):
         if value is None:
@@ -271,6 +200,11 @@ class Volume:
             return value
 
     @property
+    def level(self):
+        with self.lock:
+            return self.value
+
+    @property
     def software_gain(self):
         with self.lock:
             if self.value == 0:
@@ -282,14 +216,37 @@ class Volume:
         return pcm if volume == 100 else scale_pcm(pcm, volume)
 
 
-def aec_playback_transform(volume, headroom_db, active):
+def aec_playback_transform(volume, headroom_db, active, *, knee_volume=None):
     """Reserve speaker headroom only during real full-duplex AEC capture.
 
     Combine attenuation with the existing volume/boost before PCM saturation.
     Attenuating already clipped boosted samples would preserve the distortion.
+    When knee_volume is set, volumes <= knee_volume keep 0 dB attenuation and
+    volumes above knee_volume ramp linearly in dB up to headroom_db at 100.
     Configuration validation and exponentiation stay outside the audio callback.
     """
     from voice_config import VoiceConfig
     VoiceConfig.validate({'aec_output_headroom_db': headroom_db})
-    attenuation = 10 ** (-headroom_db / 20)
-    return lambda pcm: volume.pcm(pcm, attenuation=attenuation if active() else 1.)
+    if knee_volume is not None and (isinstance(knee_volume, bool)
+            or not isinstance(knee_volume, (int, float)) or not 0 <= knee_volume < 100):
+        raise ValueError('knee_volume must be 0–99')
+    if knee_volume is None or headroom_db == 0:
+        attenuation = 10 ** (-headroom_db / 20)
+        return lambda pcm: volume.pcm(pcm, attenuation=attenuation if active() else 1.)
+    span = 100.0 - float(knee_volume)
+    table = tuple(
+        1.0 if v <= knee_volume else 10 ** (-(headroom_db * (v - knee_volume) / span) / 20.0)
+        for v in range(101)
+    )
+
+    def transform(pcm):
+        if not active():
+            return volume.pcm(pcm, attenuation=1.)
+        level = int(round(getattr(volume, 'level', getattr(volume, 'value', 100))))
+        if level < 0:
+            level = 0
+        elif level > 100:
+            level = 100
+        return volume.pcm(pcm, attenuation=table[level])
+
+    return transform
