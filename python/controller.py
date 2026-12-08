@@ -18,6 +18,7 @@ from standing_imu import (CALIBRATION_PATH, SAMPLE_SECONDS, ImuCorrection, ImuMo
                           save as save_imu, disable as disable_imu)
 from rl_core import (DEFAULT_DEG, MOTOR_IDS, POLICY_IDS, POLICY_INDEX, IMU_BIAS_DEG, MOUTH_INDEX, MOUTH_MAX_DEG,
                      MOUTH_MIN_DEG, ROLLER_LEG_DEFAULT_DEG)
+from custom_emotions import CustomEmotionManager
 from wire import *
 
 EXCLUSIVE_MODES = ('calibrate', 'servo_debug')
@@ -71,6 +72,11 @@ SITSTAND_STAND_RAMP_S = 0.30
 SITSTAND_KNEE_INDICES = (MOTOR_IDS.index(13), MOTOR_IDS.index(23))
 KICK_S = 0.4
 CONTROL_PERIOD = 1.0 / 50.0
+PLAY_DEAD_PUSH_S = 0.70
+PLAY_DEAD_PUSH_RAMP_S = 0.22
+PLAY_DEAD_SAGITTAL_JOINTS = tuple(MOTOR_IDS.index(i) for i in (12, 13, 14, 22, 23, 24))
+PLAY_DEAD_KNEES = tuple(MOTOR_IDS.index(i) for i in (13, 23))
+EMOTION_AUDIO_WAIT_S = 1.5
 IMU_CALIBRATION_SETTLE_S = .5
 IMU_CALIBRATION_MAX_RETRIES = 10
 SITTING_CALIBRATION_RETRIES = 3
@@ -189,7 +195,21 @@ class RollerStopPose:
 
 
 class Controller:
-    def __init__(self, bridge, *, imu_calibration_path=None):
+    # Safe class defaults so harnesses that build an instance with __new__()
+    # (the web/motion fixtures) still exercise head, mouth and command paths.
+    custom_emotions = None
+    _active_emotion = None
+    _emotion_instance_seq = 0
+    _last_emotion_audio_id = 0
+    _emotion_upright_since = None
+    _emotion_sound_lock = None
+    _emotion_sound_token = 0
+    _emotion_sound_timer = None
+    _emotion_reloading = False
+    emotion_sound = None
+    emotion_sound_stop = None
+
+    def __init__(self, bridge, *, imu_calibration_path=None, custom_emotions_dir=None):
         self.bridge = bridge
         self.lock = threading.RLock()
         self.servo_op_lock = threading.Lock()
@@ -357,6 +377,20 @@ class Controller:
         self.servo_reply_event = threading.Event()
         self.servo_expected_reply = None
         self.guarded_servo_test = None
+        # Custom keyframe emotions (standing head+mouth, seated, play dead).
+        self.custom_emotions = CustomEmotionManager(custom_emotions_dir)
+        self.custom_emotions.load_all()
+        self._active_emotion = None
+        self._emotion_instance_seq = 0
+        self._last_emotion_audio_id = 0
+        self._emotion_upright_since = None
+        self._emotion_reload_lock = threading.Lock()
+        self._emotion_reloading = False
+        self.emotion_sound = None
+        self.emotion_sound_stop = None
+        self._emotion_sound_lock = threading.Lock()
+        self._emotion_sound_timer = None
+        self._emotion_sound_token = 0
 
     def receive_boot_pd(self, raw):
         if not isinstance(raw, (bytes, bytearray)) or len(raw)!=32: return
@@ -964,6 +998,7 @@ class Controller:
             self._stop_roulade_locked(reason)
 
     def _cancel_actions_locked(self):
+        self._stop_custom_emotion_locked()
         self._cancel_preparation_locked()
         self._action_first_target = None
         self._stop_pick_locked()
@@ -1178,6 +1213,7 @@ class Controller:
         if side not in self.kick_policies:
             raise ValueError('kick side must be left or right')
         with self.lock:
+            self._stop_custom_emotion_locked()
             self._require_motion_available()
             self._check_imu_idle_locked()
             now = time.monotonic()
@@ -1197,6 +1233,7 @@ class Controller:
         if action not in ('sit', 'stand'):
             raise ValueError('sitstand action must be sit or stand')
         with self.lock:
+            self._stop_custom_emotion_locked()
             self._require_motion_available()
             self._check_imu_idle_locked()
             now = time.monotonic()
@@ -1222,6 +1259,7 @@ class Controller:
 
     def start_pick(self):
         with self.lock:
+            self._stop_custom_emotion_locked()
             self._require_motion_available()
             self._check_imu_idle_locked()
             if self.kick_until:
@@ -1238,6 +1276,7 @@ class Controller:
 
     def start_roulade(self):
         with self.lock:
+            self._stop_custom_emotion_locked()
             self._require_motion_available()
             self._check_imu_idle_locked()
             now = time.monotonic()
@@ -1305,6 +1344,11 @@ class Controller:
                 return {'ok': True, 'ignored': 'imu_calibration'}
             if self.mode in EXCLUSIVE_MODES:
                 raise ValueError('motion commands disabled in calibrate/servo_debug')
+            # A deliberate pose or drive input preempts a keyframe emotion. A
+            # neutral idle heartbeat must not (the web panel sends one at 20 Hz).
+            if self._active_emotion is not None and (
+                    (t is not None and any(t)) or h is not None or m is not None):
+                self._stop_custom_emotion_locked()
             if t is not None and not self.roller_mode and not -.2 <= t[0] <= .2:
                 raise ValueError('walking vx must be between -0.2 and 0.2')
             if t is not None and self.roller_mode and abs(t[2]) > ROLLER_YAW_LIMIT:
@@ -1891,6 +1935,8 @@ class Controller:
             self._battery_step_locked(now)
             fb, filt, generation, mode = self.feedback, self.filtered, self.generation, self.mode
             age = now - self.rx_time
+            if self._step_fall_emotion_locked(now, fb, filt, age):
+                return
             if self._step_stall_locked(fb, filt, now, age):
                 self._finish_roller_glide_locked('interrupted')
                 return
@@ -2113,12 +2159,28 @@ class Controller:
             picking = self.pick_active and phase == 'walk' and not rolling
             sitting = self.sitstand_phase != 'idle' and phase == 'walk'
             kicking = bool(self.kick_until) and phase == 'walk'
+            # Readiness history for emotions: only a continuously upright body
+            # for STAND_SECONDS may start a standing keyframe animation.
+            angle_now = self.recovery.status().get('angle_deg') if phase == 'walk' else None
+            if (valid and phase == 'walk' and isinstance(angle_now, (int, float))
+                    and angle_now < Recovery.STAND_DEG):
+                if self._emotion_upright_since is None:
+                    self._emotion_upright_since = now
+            else:
+                self._emotion_upright_since = None
             if kicking:
                 twist, head, mouth = [0.0]*3, [0.0]*4, 0.0
                 selected = self.kick_policies[self.kick_side]
             elif sitting:
                 twist = [1.0 if self.sitstand_phase == 'sit' else 0.0, 0.0, 0.0]
                 selected = self.sitstand_policy
+                em = self._active_emotion
+                if em is not None:
+                    if self.sitstand_phase == 'sit' and em['spec'].sit:
+                        if self._sample_active_emotion_locked(now, fb, filt, valid, phase, mode, generation):
+                            head, mouth = list(self.head), self.mouth
+                    else:
+                        self._stop_custom_emotion_locked()
             elif rolling:
                 roul_stand = getattr(self, '_roulade_stand_at', None)
                 twist = [1.0 if roul_stand is not None else 0.0, 0.0, 0.0]
@@ -2134,6 +2196,18 @@ class Controller:
                 selected = self.pick_policy
             else:
                 selected = self.policy if phase == 'walk' else self.getup_policy
+                em = self._active_emotion
+                if em is not None:
+                    if phase == 'walk' and (not em['spec'].sit or mode == 'shadow'):
+                        sampled = self._sample_active_emotion_locked(now, fb, filt, valid, phase, mode, generation)
+                        head, mouth = list(self.head), self.mouth
+                        twist = [0.0] * 3
+                        if sampled is None:
+                            # The emotion stopped or is still waiting for its audio.
+                            head, mouth = list(self.head), self.mouth
+                    else:
+                        self._stop_custom_emotion_locked()
+                        head, mouth = list(self.head), self.mouth
                 if drive_source == 'voice' and mode == 'policy' and phase == 'walk':
                     prev_voice = [0.0, 0.0, 0.0] if self.policy_needs_reset else list(getattr(self, '_voice_twist_cmd', (0.0, 0.0, 0.0)))
                     smoothed = []
@@ -2202,6 +2276,8 @@ class Controller:
             inferring = mode in ('shadow','policy') and valid
             if inferring:
                 self.policy_needs_reset = False
+            active_emotion_id = (self._active_emotion['instance_id']
+                                 if self._active_emotion is not None else None)
             exclusive = mode in EXCLUSIVE_MODES
         if exclusive:
             with self.lock:
@@ -2252,6 +2328,24 @@ class Controller:
             # A stop arriving during ONNX always wins; never send its obsolete action.
             if self.generation != generation:
                 return
+            if active_emotion_id is not None:
+                # Re-validate the emotion against *fresh* feedback: the frame
+                # computed above may belong to a clip that already ended.
+                em_now = self._active_emotion
+                fb_latest, filt_latest = self.feedback, self.filtered
+                now_latest = time.monotonic()
+                valid_latest = bool(fb_latest and now_latest - self.rx_time < FEEDBACK_HOLD_S
+                                    and fb_latest.imu_ok and filt_latest
+                                    and filt_latest['imu_fusion_ready']
+                                    and now_latest - self.rx_time
+                                    + elapsed_us(fb_latest.sample_us, fb_latest.imu_us) / 1e6 <= IMU_STALE_S)
+                if (em_now is None or em_now['instance_id'] != active_emotion_id
+                        or not self._emotion_runtime_ok_locked(
+                            now_latest, em_now, fb_latest, filt_latest, valid_latest,
+                            self.recovery.phase, self.mode)):
+                    self._stop_custom_emotion_locked()
+                    self.policy_needs_reset = True
+                    return
             mode = self.mode
             if mode in EXCLUSIVE_MODES:
                 return
@@ -2416,6 +2510,9 @@ class Controller:
                 sitstand=dict(active=self.sitstand_phase != 'idle', phase=self.sitstand_phase),
                 right_kick=dict(active=bool(self.kick_until) and self.kick_side == 'right'),
                 left_kick=dict(active=bool(self.kick_until) and self.kick_side == 'left'),
+                custom_emotion=(self.custom_emotions.active_status(self._active_emotion, now)
+                                if self.custom_emotions is not None
+                                else {'active': False, 'name': None}),
             )
             if fb:
                 motion_mask = fb.mask
@@ -2445,6 +2542,421 @@ class Controller:
                     gravity=self.filtered['grav'] if self.filtered else None,
                 )
             return result
+
+    # ---- custom keyframe emotions -----------------------------------------
+    def cancel_emotion_sound(self, stop_playback=False, upto_instance_id=None):
+        """Invalidate any pending sound schedule and optionally stop playback."""
+        if self._emotion_sound_lock is None:
+            self._emotion_sound_lock = threading.Lock()
+        with self._emotion_sound_lock:
+            self._emotion_sound_token += 1
+            timer, self._emotion_sound_timer = self._emotion_sound_timer, None
+        if timer is not None:
+            timer.cancel()
+        if stop_playback and self.emotion_sound_stop is not None:
+            stop = self.emotion_sound_stop
+
+            def guarded():
+                try:
+                    stop(upto_instance_id)
+                except Exception:
+                    pass
+            threading.Thread(target=guarded, name='emotion-sound-stop', daemon=True).start()
+
+    def _schedule_emotion_sound(self, rel_path, delay_s, *, instance_id, label):
+        """Start the WAV now and open the motion timeline when it was accepted."""
+        cur = self._active_emotion
+        if cur is None:
+            return False
+        if self.emotion_sound is None:
+            cur['motion_start_at'] = cur.get('motion_start_at') or time.monotonic()
+            return False
+        spec = cur['spec']
+
+        def fire():
+            reply = None
+            mode = None
+            try:
+                reply = self.emotion_sound(rel_path, label, instance_id)
+            except Exception as exc:
+                print(f'[custom-emotions] sound unavailable ({label}): {exc}', flush=True)
+            if isinstance(reply, dict) and reply.get('ok') is False:
+                reply = None
+            if isinstance(reply, dict):
+                mode = reply.get('mode')
+            delay_ms = (spec.offline_motion_delay_ms if mode == 'offline'
+                        else spec.codec_motion_delay_ms) if reply is not None else 0
+            now = time.monotonic()
+            with self.lock:
+                if self._active_emotion is not cur or cur.get('instance_id') != instance_id:
+                    return
+                cur['audio_mode'] = mode
+                cur['sound_ok'] = reply is not None
+                start = now + delay_ms / 1000.0
+                # Only ever open the timeline; never rewind one already running.
+                if cur.get('motion_start_at') is None:
+                    cur['motion_start_at'] = start + delay_s
+                cur['stage'] = 'playing'
+
+        threading.Thread(target=fire, name='emotion-sound', daemon=True).start()
+        return True
+
+    def _stop_custom_emotion_locked(self, reset_pose=True, cancel_sound=True, bump_generation=True):
+        cur = self._active_emotion
+        self._active_emotion = None
+        self._emotion_upright_since = None
+        if cancel_sound:
+            self.cancel_emotion_sound(stop_playback=True)
+        if reset_pose:
+            self.twist = [0.0] * 3
+            self.head = [0.0] * 4
+            self.mouth = 0.0
+        if bump_generation:
+            self.generation += 1
+        if cur is not None:
+            print(f"[custom-emotions] stopped {cur['spec'].name}", flush=True)
+        return bool(cur)
+
+    def _motion_mask_locked(self, fb, now):
+        mask = fb.mask
+        if mask != ALL_MASK:
+            for seq, sample_us, received_at, old in self._servo_feedback_history:
+                if (elapsed_us(fb.seq, seq) <= SERVO_FEEDBACK_GRACE_FRAMES
+                        and elapsed_us(fb.sample_us, sample_us) <= SERVO_FEEDBACK_GRACE_US
+                        and now <= received_at + SERVO_FEEDBACK_GRACE_US / 1e6):
+                    mask |= old
+        return mask
+
+    def _command_link_ok_locked(self, fb):
+        if fb is None or self.bridge_recovery:
+            return False
+        if fb.flags & 4:
+            return False
+        age = fb.command_age_us
+        return isinstance(age, int) and 0 <= age <= 150000
+
+    def _emotion_required_mask(self, spec=None):
+        mask = LEG_FEEDBACK_MASK | 0x3c00
+        if spec is None or spec.uses_mouth:
+            mask |= 1 << MOTOR_IDS.index(34)
+        return mask
+
+    def _emotion_upright_stable(self, now):
+        return (self._emotion_upright_since is not None
+                and now - self._emotion_upright_since >= Recovery.STAND_SECONDS)
+
+    def _emotion_runtime_ok_locked(self, now, em, fb, filt, valid, phase, mode):
+        spec = em['spec']
+        if mode == 'shadow':
+            return fb is None or not fb.enabled
+        if mode != 'policy' or fb is None:
+            return False
+        if not fb.enabled or self.arm_pending:
+            return False
+        if not self._command_link_ok_locked(fb):
+            return False
+        if self._motion_mask_locked(fb, now) != self._emotion_required_mask(spec):
+            return False
+        if phase != 'walk':
+            return False
+        if self.kick_until or self.pick_active or self._roulade_on(now) or self.action_preparation:
+            return False
+        angle = self.recovery.status().get('angle_deg')
+        if spec.sit:
+            if self.sitstand_phase != 'sit':
+                return False
+            if isinstance(angle, (int, float)) and angle >= Recovery.FALL_DEG:
+                return False
+        else:
+            if self.sitstand_phase != 'idle':
+                return False
+            if isinstance(angle, (int, float)) and angle >= Recovery.STAND_DEG:
+                return False
+        return True
+
+    def _sample_active_emotion_locked(self, now, fb, filt, valid, phase, mode, generation):
+        """Advance the active emotion; returns (head, mouth) or None."""
+        em = self._active_emotion
+        if em is None:
+            return None
+        spec = em['spec']
+        if not self._emotion_runtime_ok_locked(now, em, fb, filt, valid, phase, mode):
+            print(f"[custom-emotions] {spec.name} stopped: motion state changed", flush=True)
+            self._stop_custom_emotion_locked()
+            return None
+        start = em.get('motion_start_at')
+        if start is None:
+            if now < em.get('audio_wait_deadline', 0.0):
+                return None
+            # No audio device accepted the clip: play silently, never stall the timeline.
+            em['motion_start_at'] = start = now
+        sampled = spec.sample(now - start)
+        if sampled is None:
+            self._stop_custom_emotion_locked(cancel_sound=False)
+            return [0.0] * 4, 0.0
+        head, mouth = sampled
+        self.head = list(head)
+        self.mouth = mouth
+        em['stage'] = 'playing'
+        return head, mouth
+
+    def _emotion_ready_locked(self, now, spec=None):
+        seated = bool(spec is not None and spec.sit)
+        fb = self.feedback
+        if self.mode == 'shadow':
+            if fb is not None and fb.enabled:
+                return False, '仅推理模式需要舵机卸力后才能预览表情。'
+            # Unloaded preview runs every keyframe (including seated ones)
+            # without arming motors or changing the sit/stand phase.
+            return True, ''
+        if self.mode != 'policy':
+            return False, '请先让鸭子站起来（进入行走模式）。'
+        if self._imu_job['active']:
+            return False, 'IMU calibration is in progress'
+        if self._emotion_reloading:
+            return False, 'custom emotions are reloading; try again shortly'
+        if self._active_emotion is not None and 'fall_stage' in self._active_emotion:
+            return False, 'stop the active play-dead motion before starting another emotion'
+        if self.roller_mode:
+            return False, 'custom emotion requires Walk mode; disable Skating mode first'
+        if fb is None or not fb.enabled or self.arm_pending:
+            return False, '舵机尚未使能，请先让鸭子站起来。'
+        if not self._command_link_ok_locked(fb):
+            return False, '控制链路超时，请稍后再试。'
+        if self._motion_mask_locked(fb, now) != self._emotion_required_mask(spec):
+            return False, '部分关节反馈缺失（腿/头/嘴舵机），请稍后再试。'
+        if self.kick_until or self.pick_active or self._roulade_on(now) or self.action_preparation:
+            return False, '等待当前动作结束。'
+        if self.recovery.phase != 'walk':
+            return False, '鸭子正在起身或恢复姿态，请等待站稳。'
+        if seated and self.sitstand_phase == 'sit':
+            limit = Recovery.FALL_DEG
+        else:
+            if seated and self.sitstand_phase == 'stand':
+                return False, '鸭子正在起立，请等待完成。'
+            if not seated and self.sitstand_phase != 'idle':
+                return False, '站立表情需要先站起（当前为坐姿）。'
+            if not self._emotion_upright_stable(now):
+                return False, '正在确认站稳，请稍等一秒后重试。'
+            limit = Recovery.STAND_DEG
+        angle = self.recovery.status().get('angle_deg')
+        if isinstance(angle, (int, float)) and angle >= limit:
+            return False, '鸭子倾斜，请先站稳。'
+        return True, ''
+
+    def start_custom_emotion(self, name):
+        with self.lock:
+            now = time.monotonic()
+            spec = self.custom_emotions.get(name)
+            if self._active_emotion is not None:
+                raise ValueError('另一个表情正在播放，请先停止。')
+            ready, reason = self._emotion_ready_locked(now, spec)
+            if not ready:
+                raise ValueError(reason)
+            if spec.sit and self.mode == 'policy' and self.sitstand_phase == 'idle':
+                # Seated emotions seat the duck first; never arm in shadow mode.
+                self.sitstand_phase = 'sit'
+                self.sitstand_until = 0.0
+                self._action_first_target = 'sit'
+                self.policy_needs_reset = True
+            self._emotion_instance_seq += 1
+            instance_id = self._emotion_instance_seq
+            rel_path = self.custom_emotions.pick_sound(spec)
+            em = dict(spec=spec, instance_id=instance_id, sound=rel_path, stage='preparing',
+                      motion_start_at=None, audio_wait_deadline=now + EMOTION_AUDIO_WAIT_S,
+                      audio_mode=None, started_at=now)
+            self._active_emotion = em
+            self.head = [0.0] * 4
+            self.mouth = 0.0
+            self.web_time = now
+            self.policy_needs_reset = True
+            if rel_path is not None:
+                self._schedule_emotion_sound(rel_path, spec.sound_at_s, instance_id=instance_id,
+                                             label=f'emotion:{spec.name}')
+            else:
+                em['motion_start_at'] = now
+            print(f"[custom-emotions] start {spec.name} (instance {instance_id}, sit={spec.sit})", flush=True)
+            return dict(ok=True, name=spec.name, instance_id=instance_id, sound=rel_path,
+                        sit=spec.sit, duration_s=spec.duration_s)
+
+    def stop_custom_emotion(self):
+        with self.lock:
+            stopped = self._stop_custom_emotion_locked()
+            return dict(ok=True, stopped=stopped)
+
+    def reload_custom_emotions(self):
+        with self._emotion_reload_lock:
+            with self.lock:
+                if self.mode not in ('off', 'shadow') or (self.feedback is not None and self.feedback.enabled):
+                    raise ValueError('将鸭子置于仅推理/卸力状态后才能重载表情。')
+                self._emotion_reloading = True
+                try:
+                    specs, errors = self.custom_emotions.build_candidate()
+                    self.custom_emotions.publish(specs, errors)
+                    self._active_emotion = None
+                    self.generation += 1
+                finally:
+                    self._emotion_reloading = False
+                return dict(self.custom_emotions.summary(), active=False)
+
+    # ---- play-dead fall stages --------------------------------------------
+    def _abort_play_dead_locked(self, reason):
+        """Stop a fall sequence and leave the duck explicitly unloaded."""
+        self.last_error = reason
+        self.mode = 'off'
+        self.generation += 1
+        self.arm_pending = False
+        self.policy_needs_reset = True
+        self._stop_sitstand_locked()
+        self._stop_custom_emotion_locked()
+        self._disarm_now()
+        return True
+
+    def _step_fall_emotion_locked(self, now, fb, filt, age):
+        """Own the motor output from the first timed fall event through completion."""
+        em = self._active_emotion
+        if self.mode != 'policy' or em is None or em.get('motion_start_at') is None:
+            return False  # Shadow stays on the ordinary, unloaded preview path.
+        spec = em['spec']
+        if spec.relax_at_s is None:
+            return False
+        push_at = spec.relax_at_s - PLAY_DEAD_PUSH_S if spec.push_knee_deg else spec.relax_at_s
+        first_event = min(push_at, spec.soften_at_s) if spec.soften_at_s is not None else push_at
+        elapsed = now - em['motion_start_at']
+        if elapsed < first_event:
+            return False
+
+        valid = bool(fb and age < FEEDBACK_HOLD_S and fb.imu_ok and filt
+                     and filt['imu_fusion_ready']
+                     and age + elapsed_us(fb.sample_us, fb.imu_us) / 1e6 <= IMU_STALE_S)
+        if 'fall_stage' not in em:
+            em['fall_stage'] = 'before_release'
+            em['soften_target'] = tuple(self.last_action)
+        stage = em['fall_stage']
+        if (not valid or self.fault_hold or not self._command_link_ok_locked(fb)
+                or self._motion_mask_locked(fb, now) != ALL_MASK
+                or self.stall.qualified or self.battery_phase != 'normal'):
+            return self._abort_play_dead_locked(
+                'Play dead stopped: motion feedback or power unavailable.')
+
+        sampled = spec.sample(elapsed)
+        if stage == 'before_release' and (not fb.enabled or self.arm_pending or self.sitstand_phase != 'sit'
+                                         or self.recovery.phase != 'walk'):
+            return self._abort_play_dead_locked(
+                'Play dead stopped: seated control was lost before release.')
+        command_mode = None
+        tipping_backward = False
+        if stage == 'before_release' and elapsed < spec.relax_at_s:
+            target = list(em['soften_target'])
+            if spec.soften_at_s is not None and elapsed >= spec.soften_at_s:
+                # Approximate lower stiffness without changing the servos' stored gains.
+                weight = min(1.0, (elapsed - spec.soften_at_s) / spec.soften_duration_s)
+                target = [goal + (actual - goal) * weight for goal, actual in zip(target, fb.angles)]
+            if elapsed >= push_at:
+                tipping_backward = self._play_dead_push_locked(em, fb, filt, elapsed, target)
+            if not tipping_backward:
+                command_mode = HOLD
+        if command_mode is None:
+            if stage == 'before_release' and spec.push_knee_deg:
+                self._log_play_dead_release_locked(em, fb, filt, now, elapsed, tipping_backward)
+            command_mode, target = self._fall_release_or_rearm_locked(now, fb, filt, em, elapsed)
+            if command_mode is None:
+                return True
+        if sampled is None:
+            completed_hold = (spec.end_mode == 'hold' and em['fall_stage'] == 'ramp'
+                              and now - em['ramp_at'] >= spec.reinit_ramp_s)
+            self.mode = 'hold' if completed_hold else 'off'
+            if spec.end_mode == 'hold' and not completed_hold:
+                self.last_error = 'Play dead stopped: return to the default pose did not finish.'
+                self.mode = 'off'
+                self.arm_pending = False
+                self.policy_needs_reset = True
+            em.pop('fall_stage')  # Normal finish preserves the WAV tail and the selected end mode.
+            self._stop_sitstand_locked()
+            self._stop_custom_emotion_locked(cancel_sound=False)
+            command_mode = HOLD if completed_hold else DISARM
+            target = list(self.policy.default_deg)
+            target[MOUTH_INDEX] = 0.0
+        elif em['fall_stage'] == 'ramp' and now - em['ramp_at'] >= spec.reinit_ramp_s:
+            self.mouth = target[MOUTH_INDEX] = sampled[1]
+        self.last_action = list(target)
+        self._send_motion_locked(fb, command_mode, target)
+        return True
+
+    def _play_dead_push_locked(self, em, fb, filt, elapsed, target):
+        """Extend the bent legs briefly toward neutral. Return True to unload on a back tip."""
+        gx, _, gz = filt['grav']
+        pitch = math.degrees(math.atan2(gx, -gz))
+        if 'push_start' not in em:
+            left, right = (fb.angles[index] for index in PLAY_DEAD_KNEES)
+            if fb.mask & LEG_FEEDBACK_MASK != LEG_FEEDBACK_MASK or left < 20.0 or right > -20.0:
+                return False
+            fraction = min(1.0, em['spec'].push_knee_deg / max(left, -right))
+            em['push_start'] = (elapsed, pitch, tuple(fb.angles), fraction)
+        start_at, seated_pitch, angles, fraction = em['push_start']
+        # XGO body-frame pitch and Y gyro are negative as the nose rises.
+        if pitch <= min(-28.0, seated_pitch - 12.0) and filt['gyro_rad'][1] < -0.25:
+            return True
+        weight = min(1.0, (elapsed - start_at) / PLAY_DEAD_PUSH_RAMP_S)
+        for index in PLAY_DEAD_SAGITTAL_JOINTS:
+            target[index] = angles[index] * (1.0 - fraction * weight)
+        return False
+
+    def _log_play_dead_release_locked(self, em, fb, filt, now, elapsed, tipping_backward):
+        if self.servo_feedback_log is None:
+            return
+        push = em.get('push_start')
+        gx, _, gz = filt['grav']
+        self.servo_feedback_log.record(
+            'play_dead_release', fb, self.mode, now, self.diagnostics.get('servo_bus_voltage_mv'),
+            self.diagnostic_time, emotion=em['spec'].name,
+            reason='backward_tip' if tipping_backward else 'push_deadline', elapsed_s=round(elapsed, 3),
+            pitch_deg=round(math.degrees(math.atan2(gx, -gz)), 1),
+            knee_target_deg=[round(self.last_action[i], 1) for i in PLAY_DEAD_KNEES] if push else None,
+            knee_start_deg=[round(push[2][i], 1) for i in PLAY_DEAD_KNEES] if push else None,
+            knee_actual_deg=[round(fb.angles[i], 1) for i in PLAY_DEAD_KNEES],
+        )
+
+    def _fall_release_or_rearm_locked(self, now, fb, filt, em, elapsed):
+        spec = em['spec']
+        if em['fall_stage'] == 'before_release':
+            self._stop_sitstand_locked()
+            em.update(fall_stage='released', release_seq=(self.seq + 1) & 0xffffffff)
+            return DISARM, self.policy.default_deg
+        if em['fall_stage'] == 'released':
+            if spec.reinit_at_s is None or elapsed < spec.reinit_at_s:
+                return DISARM, self.policy.default_deg
+            release_confirmed = not fb.enabled and elapsed_us(fb.command_seq, em['release_seq']) < 0x80000000
+            gx, gy, gz = filt['grav']
+            lying = (-gx if spec.push_knee_deg else abs(gx)) > math.hypot(gy, gz)
+            settled = math.hypot(*filt['gyro_rad']) < 1.0
+            if release_confirmed and lying and settled and fb.mask == ALL_MASK:
+                em.update(fall_stage='arming', arm_at=now, arm_target=tuple(fb.angles),
+                          arm_seq=(self.seq + 1) & 0xffffffff)
+                return ARM, em['arm_target']
+            if elapsed < spec.reinit_at_s + 0.5:
+                return DISARM, self.policy.default_deg
+            self._abort_play_dead_locked('Play dead stopped: no stable lying pose after release.')
+            return None, None
+        elif em['fall_stage'] == 'arming':
+            if fb.enabled and elapsed_us(fb.command_seq, em['arm_seq']) < 0x80000000:
+                em.update(fall_stage='ramp', ramp_at=now)
+            elif now - em['arm_at'] < FEEDBACK_HOLD_S:
+                return None, None
+            else:
+                self._abort_play_dead_locked('Play dead stopped: MCU did not confirm re-arm.')
+                return None, None
+        elif not fb.enabled:
+            self._abort_play_dead_locked('Play dead stopped: torque was lost during the return.')
+            return None, None
+
+        if em['fall_stage'] == 'ramp' and fb.enabled:
+            weight = min(1.0, (now - em['ramp_at']) / spec.reinit_ramp_s)
+            target = [start + (goal - start) * weight
+                      for start, goal in zip(em['arm_target'], self.policy.default_deg)]
+            return HOLD, target
+        self._stop_custom_emotion_locked()
+        return None, None
 
     def status(self):
         now = time.monotonic()
@@ -2605,4 +3117,27 @@ class Controller:
                     acc_corrected=acc_corrected, gyro_corrected=gyro_corrected,
                     gravity=self.filtered['grav'] if self.filtered else None,
                     missing_joint_ids=[i for j,i in enumerate(MOTOR_IDS) if not fb.mask&(1<<j)])
+            manager = self.custom_emotions
+            if manager is None:
+                result['custom_emotion'] = {'active': False, 'name': None}
+                result['custom_emotions'] = []
+                result['emotion_errors'] = {}
+                result['emotion_ready'] = False
+                result['emotion_block_reason'] = 'custom emotions are not loaded'
+                result['seated_emotion_ready'] = False
+                result['seated_emotion_block_reason'] = 'custom emotions are not loaded'
+                return result
+            result['custom_emotion'] = manager.active_status(self._active_emotion, now)
+            result['custom_emotions'] = manager.list_metadata()
+            result['emotion_errors'] = dict(manager.errors)
+            em_ready, em_reason = self._emotion_ready_locked(now)
+            result['emotion_ready'] = em_ready
+            result['emotion_block_reason'] = em_reason
+            sit_specs = [s for s in manager.specs.values() if s.sit]
+            if sit_specs:
+                seated_ready, seated_reason = self._emotion_ready_locked(now, spec=sit_specs[0])
+            else:
+                seated_ready, seated_reason = em_ready, em_reason
+            result['seated_emotion_ready'] = seated_ready
+            result['seated_emotion_block_reason'] = seated_reason
             return result

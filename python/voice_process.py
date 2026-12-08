@@ -1,5 +1,6 @@
 """Second App process: headless AI Chat Pro plus the unchanged media HTTP API."""
 import asyncio
+import concurrent.futures
 import json
 import contextlib
 import os
@@ -12,6 +13,7 @@ import time
 import urllib.request
 import urllib.parse
 from binding_prompt import BINDING_SAMPLE_RATE, binding_pcm
+from custom_emotions import default_emotions_dir, load_wav_pcm16_mono, resolve_emotion_wav_path
 from voice_application import application_type
 from app_paths import DATA, PRIVATE, VENDOR, private_directory
 from voice_config import VoiceConfig, wake_profile
@@ -48,6 +50,16 @@ class Runtime:
         self.audio_ready = False
         self.capture_channels = CaptureChannels()
         self.connection_sounds = ConnectionSounds(self.play_connection_sound)
+        # Custom emotion clips: one monotonic instance id per request so late
+        # IPC packets can never resurrect a cancelled emotion.
+        self._emotion_state_lock = threading.Lock()
+        self._emotion_audio_lock = None
+        self._emotion_wav_task = None
+        self._emotion_wav_task_id = 0
+        self._emotion_active_id = 0
+        self._emotion_cancelled_upto_id = 0
+        self._emotion_offline_session = None
+        self._emotion_offline_active = 0
 
     def update(self, **values):
         with self.info_lock:
@@ -132,7 +144,185 @@ class Runtime:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
 
+    def _get_emotion_audio_lock(self):
+        if self._emotion_audio_lock is None:
+            self._emotion_audio_lock = asyncio.Lock()
+        return self._emotion_audio_lock
+
+    def _mark_emotion_cancelled(self, upto_instance_id=None):
+        """Raise the cancelled high-water mark and stop an offline aplay now."""
+        with self._emotion_state_lock:
+            upto = self._emotion_active_id if upto_instance_id is None else int(upto_instance_id)
+            self._emotion_cancelled_upto_id = max(self._emotion_cancelled_upto_id, upto)
+            session = self._emotion_offline_session
+        if session is not None:
+            try:
+                session.terminate()
+            except Exception:
+                pass
+        return upto
+
+    def _cancel_emotion_offline(self, upto_instance_id=None):
+        with self._emotion_state_lock:
+            self._emotion_offline_active = 0
+        self._mark_emotion_cancelled(upto_instance_id)
+
+    def _play_offline_emotion(self, pcm, sample_rate, duration_s, inst_id, on_started):
+        """Play an emotion WAV through ALSA while no chat codec is open."""
+        if self.bench is None:
+            raise ValueError('audio bench unavailable')
+        cfg = self.config.get()
+        output = select_audio(usb_audio_cards(), 'output', cfg['output_device'])
+        cmd = ['aplay', '-q', '-D', f'plughw:{output["card"]},0', '-t', 'raw',
+               '-f', 'S16_LE', '-r', str(sample_rate), '-c', '1', '-']
+        with self.bench.lock:
+            if self.stop.is_set() or self.bench.closed or self.bench.audio or self.bench.tts_busy:
+                raise ValueError('offline audio busy')
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE)
+            with self._emotion_state_lock:
+                self._emotion_offline_session = proc
+                self._emotion_offline_active = inst_id
+            try:
+                # Probe block: confirm aplay accepted the format before the
+                # motion timeline starts, so a broken device fails fast.
+                probe = pcm[:max(2, int(sample_rate * 0.02) * 2)]
+                proc.stdin.write(probe)
+                proc.stdin.flush()
+                time.sleep(0.05)
+                if proc.poll() is not None:
+                    raise ValueError('offline aplay exited early')
+                on_started()
+                rest = pcm[len(probe):]
+                if rest:
+                    proc.stdin.write(rest)
+                    proc.stdin.flush()
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=duration_s + 3.0)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+            except (BrokenPipeError, ValueError):
+                if proc.poll() is None:
+                    proc.terminate()
+            finally:
+                with self._emotion_state_lock:
+                    if self._emotion_offline_session is proc:
+                        self._emotion_offline_session = None
+                    if self._emotion_offline_active == inst_id:
+                        self._emotion_offline_active = 0
+
+    async def _run_emotion_wav(self, wav_path, label, inst_id, signal):
+        """Worker: enqueue the clip on the chat codec or fall back to ALSA."""
+        pcm, sample_rate, duration_s = await asyncio.to_thread(load_wav_pcm16_mono, Path(wav_path))
+
+        def cancelled():
+            with self._emotion_state_lock:
+                return inst_id <= self._emotion_cancelled_upto_id
+
+        def cancelled_locked():
+            return inst_id <= self._emotion_cancelled_upto_id
+
+        def started(mode):
+            if not signal['started'].is_set():
+                signal.update(mode=mode, ok=True)
+                signal['started'].set()
+
+        if cancelled():
+            signal.update(ok=False, reason='stale_instance')
+            signal['started'].set()
+            return False
+        app = self.app
+        player = getattr(app, 'duck_sounds', None) if app is not None else None
+        if (player is not None and self.audio_ready and not getattr(app, '_closing', False)
+                and getattr(app, 'state', None) in ('idle', 'listening')):
+            try:
+                played = await player.play_local_pcm(
+                    pcm, sample_rate, label=label, max_duration_s=12.0,
+                    on_enqueued=lambda: started('codec'),
+                    should_cancel=cancelled,
+                    commit_lock=self._emotion_state_lock,
+                    should_cancel_locked=cancelled_locked,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f'[custom-emotions] codec emotion audio failed ({label}): {exc}', flush=True)
+                played = False
+            if played:
+                return True
+        if cancelled():
+            signal.update(ok=False, reason='stale_instance')
+            signal['started'].set()
+            return False
+        try:
+            await asyncio.to_thread(self._play_offline_emotion, pcm, sample_rate, duration_s,
+                                    inst_id, lambda: started('offline'))
+        except Exception as exc:
+            print(f'[custom-emotions] offline emotion audio failed ({label}): {exc}', flush=True)
+            signal.update(ok=False, reason='offline_error')
+            signal['started'].set()
+            return False
+        if not signal['started'].is_set():
+            signal.update(ok=False, reason='offline_error')
+            signal['started'].set()
+        return True
+
+    async def play_emotion_wav(self, wav_path, label='emotion:unknown', instance_id=None):
+        """Start one emotion clip; returns once the audio device accepted it."""
+        async with self._get_emotion_audio_lock():
+            if instance_id is None:
+                with self._emotion_state_lock:
+                    self._emotion_wav_task_id += 1
+                    inst_id = self._emotion_wav_task_id
+            else:
+                if isinstance(instance_id, bool) or not isinstance(instance_id, int) or instance_id <= 0:
+                    raise ValueError('invalid instance id')
+                inst_id = instance_id
+                with self._emotion_state_lock:
+                    self._emotion_wav_task_id = max(self._emotion_wav_task_id, inst_id)
+            with self._emotion_state_lock:
+                if (inst_id <= self._emotion_cancelled_upto_id
+                        or inst_id <= self._emotion_active_id):
+                    return {'ok': False, 'reason': 'stale_instance'}
+                self._emotion_active_id = inst_id
+            old = self._emotion_wav_task
+            if old is not None and not old.done() and old is not asyncio.current_task():
+                old.cancel()
+                await asyncio.gather(old, return_exceptions=True)
+            signal = {'started': asyncio.Event(), 'mode': None, 'ok': False, 'reason': None}
+            task = asyncio.create_task(self._run_emotion_wav(wav_path, label, inst_id, signal))
+            self._emotion_wav_task = task
+
+            def absorb(done):
+                if done.cancelled():
+                    return
+                exc = done.exception()
+                if exc is not None:
+                    print(f'[custom-emotions] emotion audio task failed ({label}): {exc}', flush=True)
+            task.add_done_callback(absorb)
+            try:
+                await asyncio.wait_for(signal['started'].wait(), 1.5)
+            except asyncio.TimeoutError:
+                self._mark_emotion_cancelled(inst_id)
+                return {'ok': False, 'reason': 'enqueue_timeout'}
+            if not signal['ok']:
+                return {'ok': False, 'reason': signal['reason'] or 'unavailable'}
+            return {'ok': True, 'mode': signal['mode'], 'instance_id': inst_id, 'label': label}
+
+    async def stop_emotion_wav(self, upto_instance_id=None):
+        async with self._get_emotion_audio_lock():
+            self._cancel_emotion_offline(upto_instance_id)
+            task = self._emotion_wav_task
+            if task is not None and not task.done() and task is not asyncio.current_task():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if self._emotion_wav_task is task:
+                self._emotion_wav_task = None
+        return {'ok': True}
+
     async def pause_for_media(self):
+        await self.stop_emotion_wav()
         await self.withdraw_motion()
         await self.stop_session()
         self.next_attempt = 0
@@ -298,6 +488,37 @@ class Runtime:
                 return app.duck_sounds.call(kind)
             self.bench.audio_start('playing', source=f'duck-{kind}')
             return {'ok': True}
+        if method == 'POST' and path == '/play-wav':
+            rel_path = body.get('path')
+            label = body.get('label', 'emotion:unknown')
+            instance_id = body.get('instance_id')
+            if not isinstance(rel_path, str) or not rel_path:
+                raise ValueError('path must be a relative WAV path')
+            if not isinstance(label, str) or not label.startswith('emotion:'):
+                raise ValueError('label must start with emotion:')
+            if instance_id is not None and (isinstance(instance_id, bool)
+                                            or not isinstance(instance_id, int) or instance_id <= 0):
+                raise ValueError('instance_id must be a positive integer')
+            full = resolve_emotion_wav_path(default_emotions_dir(), rel_path)
+            if self.loop is None:
+                raise ValueError('voice runtime is not ready')
+            future = asyncio.run_coroutine_threadsafe(
+                self.play_emotion_wav(str(full), label=label, instance_id=instance_id), self.loop)
+            try:
+                return future.result(timeout=2.5)
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                return {'ok': False, 'reason': 'enqueue_timeout'}
+        if method == 'POST' and path == '/stop-wav':
+            upto = body.get('upto_instance_id')
+            if upto is not None and (isinstance(upto, bool) or not isinstance(upto, int) or upto <= 0):
+                raise ValueError('upto_instance_id must be a positive integer')
+            self._mark_emotion_cancelled(upto)
+            if self.loop is None:
+                return {'ok': True}
+            future = asyncio.run_coroutine_threadsafe(self.stop_emotion_wav(upto), self.loop)
+            future.add_done_callback(lambda f: None if f.cancelled() else f.exception())
+            return {'ok': True}
         if method == 'POST' and path == '/stop':
             self.loop.call_soon_threadsafe(self.stop.set)
             return {'ok': True}
@@ -391,8 +612,12 @@ class Runtime:
                     binding_required = setup['state'] == 'awaiting_binding' and setup.get('cached') is False
                     self.connection_sounds.poll(setup.get('wifi_connected'), cloud_connected,
                                                 binding_required=binding_required)
+                emotion_busy = (self._emotion_offline_session is not None
+                                or (self._emotion_wav_task is not None
+                                    and not self._emotion_wav_task.done()))
                 ready = (cfg['enabled'] and not self.gate.busy() and cloud_ready
-                         and not (self.app is None and self.connection_sounds.offline_busy))
+                         and not (self.app is None and (self.connection_sounds.offline_busy
+                                                        or emotion_busy)))
                 if not ready and self.session is not None:
                     await self.stop_session()
                 if ready and (self.session is None or self.session.done()) and time.monotonic() >= self.next_attempt:
@@ -418,6 +643,7 @@ class Runtime:
                 except asyncio.TimeoutError:
                     pass
         finally:
+            await self.stop_emotion_wav()
             await self.connection_sounds.close()
             await self.stop_session()
             await asyncio.to_thread(self.mouth.close)

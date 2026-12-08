@@ -125,3 +125,36 @@ arduino-app-cli app start "$PWD"
 仍然保留的 fork 功能：固定鸭叫唤醒音、唤醒增益（待 0.3.10 实机验证是否仍需要）、
 MQTT 明文 1883、IoT 描述符关闭、提醒轮询、ToF fail-closed、vision-tracker、时区。
 
+
+## 情绪表情扩展（`microduck_emotions`，2026-12-08 接入）
+
+来源：<https://github.com/mmluankoko/xgoduck-microduck-emotions>（Apache-2.0，
+素材源自 `pollen-robotics/microduck_emotions`）。这不是上游 Runtime 的文件，
+所有相关文件都属于本仓库的 fork 部分，同步上游时必须保留：
+
+| 文件 | 说明 |
+|---|---|
+| `python/custom_emotions.py` | 纯标准库清单解析、关键帧插值、WAV 校验（新增） |
+| `emotions_pack/` | 16 项情绪（manifest + 16 keyframes + 19 WAV），部署到板端 `data/custom_emotions/` |
+| `python/duck_sound.py` | `play_local_pcm` / `_enqueue_long_pcm_atomic`：长 PCM 原子入队、TTS 抢占 |
+| `python/voice_process.py` | `/play-wav`、`/stop-wav` IPC；Codec 在线走语音通道，离线回退 `aplay`；`instance_id` 防旧请求复活 |
+| `python/controller.py` | 情绪时间轴、运行时安全复核、`status()` 字段、三版装死倒地/回正 |
+| `python/motion_access.py` | `custom_emotion` 语音动作、网页按钮序号防乱序、摇杆抢占 |
+| `python/main.py` | `/api/emotions`、`/api/emotion`、`/api/emotions/reload`、语音 IPC 桥接 |
+| `python/duck_thing.py` | MCP `PlayEmotion`（装死变体不在语音工具里暴露） |
+| `assets/index.html` / `assets/app.js` | 控制页「情绪表情（原厂音色）」卡片 |
+
+**行为要点**
+
+- 站立表情要求 `policy` 模式、腿+头（+嘴）舵机反馈齐全、站稳 ≥1 秒；坐姿表情
+  `devastated` 会自动先坐下，播完保持坐姿。
+- 网页按钮带 `client_id + seq` 序号，迟到的旧请求不会复活已停止的表情。
+- 推摇杆、语音动作、坐下/起立、踢球、翻滚、摔倒、低电压都会立即打断表情。
+- 三版装死只允许网页手动触发；`play_dead_v1` 结束保持卸力，`v2` 两版确认仰躺
+  稳定后回默认关节角。测试必须在软垫上进行。
+- 音画对齐可在板端 `data/custom_emotions/manifest.json` 调
+  `codec_motion_delay_ms`（默认 500 ms）/ `offline_motion_delay_ms`（默认 80 ms），
+  卸力后 `POST /api/emotions/reload` 热重载。
+
+**校验**：`python3 -m pytest -q tests/test_custom_emotions.py`（16 项、0 错误、
+13 项语音可用、WAV 全部可解码）；`provenance/fork-guards.json` 新增 10 条守卫。

@@ -48,11 +48,11 @@
     "integration": "Stable control/calibration/servo web files and MCU protocol. Retain AI source ownership and independent ToF task. AppController blocks arming for nondefault legacy software zeros until all hardware centers are acknowledged. Chat/media/dual-mic/wake/mouth remain."
   },
   "sha256": {
-    "assets/app.js": "2f5d328a3c1a7ff073f2d785de10c025a18b638e09f33d394bdcd21b11717075",
+    "assets/app.js": "d096db510c42d3537c10cb5e4c07d8108c18de66699cd826361709af93b1010c",
     "assets/calibrate.html": "52a45290c09d7bcd2bfce2253e5df7777e070115ced7f587fd54972675907d3d",
     "assets/calibrate.js": "88c66b7b37d3c0474a8426d6b1d21fae8c59d2c7c758190ff397ac4979d543eb",
     "assets/imu-calibration-pose.png": "eb0415f86555cab9fb6f70d017b55aff6ad9dc6ec8e81775bac0a20177ff1da5",
-    "assets/index.html": "c1f2ed2887b48dfefb0477d9a9f4e03968f62ee2f72b482b84520dfcc59d5391",
+    "assets/index.html": "bd20cd9db81cd69f1761d9b2ce060d3b056862dd7931f6118ac1a897416008ce",
     "assets/hardware-check.css": "3be2f53b541c0ae10ce63dfaf2cf51482ed38b703d447da599d81173bcc9062c",
     "assets/hardware-check.js": "e937baacfd7887554b06a6a4834f3e3e85a87b17a610340709c4ece1a0096bd2",
     "assets/hardware-contact.webp": "73a7982b80718b1669111245395655a117406f5444c49d15c4dab146116d2f28",
@@ -68,13 +68,13 @@
     "assets/servo-model.js": "dc8c9776c68838e6a2d271105d070e345c3da54fb9b8427301ee5ec5a2e2169f",
     "assets/style.css": "16c95479ae79453d29e480d6ec7521f16c098a07a7efaa9c83634144eae12065",
     "python/bridge_recovery.py": "b4761fcb0cf9438727c035a8e95bfa1db684073f8566fb287c2f63871146008d",
-    "python/controller.py": "1f53379613a16efe2fb7b99ee3f66fbf43143e6a4d0b315ada95dbb884858b31",
-    "python/duck_thing.py": "19480b6e4b1281f41676c353dcb83a726120e8a05524a0bf57d44ade7256ff6a",
+    "python/controller.py": "2f4c4d726e9840528d3622d5407afcf3020f3bd2a84ac4c82c060fc5004680ed",
+    "python/duck_thing.py": "df249e5c38da36bbe96ccbd497441313448c47738448e4b81f256d6e2bb85f14",
     "python/forward_avoidance.py": "d66fc529b00fb24bde20f49929cc543437724544cde92b575af47d6b405d5e5b",
     "python/gamepad.py": "672a7ef04e4e58a215ce596653faed52eea04afad32c03af9b31f668845d58cd",
     "python/heading.py": "322f28038ae4e70fa5b585cef5b9617c50dfc6fa93f68d8550ed0eac59a036cb",
-    "python/main.py": "210fc772c64bea413909f2452223d71f5ce7a16d883fb38638c584746502f3bd",
-    "python/motion_access.py": "0f29254def1a5b5d2714a2105044f3c65098ef9e898a0b07a50f2db8054a0798",
+    "python/main.py": "812927063f821271b45f1e0830e262fffb844ff0d7ea81ff3a068bf6e153d3e8",
+    "python/motion_access.py": "80f12813433d03abb877ba65af8574ccbc13fb66970d9faba79f3ab97c47cc6c",
     "python/motion_calibration.py": "6974364f951ff55b3d194a6685a90067df24ac0af6cd766c20060e0139cd4237",
     "python/policy.py": "15138c21a8197bf2f3426f472b968816aaa5bf3951db4b31b79a6aad53e53e4a",
     "python/proc.py": "b4d038bb5c9844284fbc6ad500ad907e619e39488ec3714f6c2cddfba7fdf488",
@@ -152,7 +152,7 @@
     "_queue_action_locked": "311291f8daf63ef3b69c6db7cdcda5764e45fe6d195a5b91f41e15d1dc02d5c4",
     "_advance_preparation_locked": "22e4b207f19513bbe81846d294337ec9c5a4ea3e99455deab79a8cfceb535735",
     "_cancel_preparation_locked": "641e9c99d8ff10ef622f239f86d6b2eb312909f4d84bf0281b8eab233a3e44be",
-    "_cancel_actions_locked": "fe5a352cdae93e281bba697f560c55a73ceb03e54c284899b0d81cf911274428",
+    "_cancel_actions_locked": "272bda80977c663bb6f5d44cd5ed7daaade338cda172abdc8142cf072e9b89b1",
     "_record_roulade_frame_locked": "4a02c1d88c32896321cbb28e44d4beb3e922da252b3f577c1dcbe2032d90b971",
     "_expire_roulade_locked": "44f1794515933a72820d6ab4248b77dd02b083077144687f35d09629c21a6821"
   },
@@ -212,7 +212,7 @@
     "python/camera_capture.py": "fc92fe9968ff28736c81386d3a2904941b5c7f0665f2824a7eb5fad792e9e2e4",
     "python/capture_channels.py": "60da662b07159e4cb56686f5a9430439f5c49498db171f5bf4bcb68775f0cd9a",
     "python/connection_sounds.py": "30f21109490e3fc21b7f3b2cf06ae620bfa58085a0bae562b71c3f379aef5b6a",
-    "python/duck_sound.py": "4eb4a8e755cf7104884bf071115ee49311c107c370b8c9f97e77dc9e60b901d3",
+    "python/duck_sound.py": "68969ddb18974b10b832db96d225551b45dbc9fcab398d65b8555b3b9c343e58",
     "python/local_ipc.py": "f258dda240f282f07ca4c6b82465b630cec2ab719c275626cd25209cde52e8e9",
     "python/media_proxy.py": "147bfbc74f41d5c6aa4a6f3ea8d3b8e76c197ad597a53bd2cc79ee4ecea1bd02",
     "python/models/hey_ducky.onnx": "3da1728a623e61328b0aa1725891815e51d7e9185449dd97f7554a0faca1f0b1",
@@ -224,7 +224,7 @@
     "python/requirements.txt": "dae5a3e3391472e0bd35249c99942781cc67488625fcf3c908fddfcdf5745e91",
     "python/usb_startup.py": "4d553730acda7a944c4f8af86ad044185d92415e769e5881b5becd9eb8031a52",
     "python/vendor/luwu_os/LICENSE": "ceb6e06c708f6ce983ea2be4adbb1b852ff29d807bd8980bc4bffc69b8a38186",
-    "python/vendor/luwu_os/apps/ai/wakeword_manager.py": "c9437a2ce949d8753dbc116a0abc0bbd42e6f5fb822b4089d9f468cb842dca00",
+    "python/vendor/luwu_os/apps/ai/wakeword_manager.py": "755e9678a624a3f022f983981fe6371381f9a502456d459cde027c84ba31f8ec",
     "python/vendor/luwu_os/apps/voice_chat/ambient_sound.py": "e5c896a93ff6fb91766531963125dc59ef5bc29a7c1011d691806a82cfe469c6",
     "python/vendor/luwu_os/apps/voice_chat/application.py": "326eb8785ad441db1083e30f2c4a0fab87716c8383a9c8c2ffdc6653ecee287a",
     "python/vendor/luwu_os/apps/voice_chat/audio_codec.py": "2085c16d96a59b4e93e4822ea41cda0446b36cd0f7837f67964e270985c1cca0",
@@ -252,7 +252,7 @@
     "python/voice_application.py": "6adc7e1e28df59a6f5b66556bd6ce7178df6ed3c9b3f00fe60c8c668c941d653",
     "python/voice_config.py": "fa3b128c03c7b354a2739b2137fe22bdb1878f1d40ded0cff27d621a49f8d511",
     "python/voice_media.py": "b10664085786906c2e043e8fde76f4a25c93efe94c6113dac8722a248cdd69c7",
-    "python/voice_process.py": "b03819a05d4af026d404fd82e74faace0ea77455c72cd8229d54a9a5983b3074",
+    "python/voice_process.py": "db60948339e1007d2a7fff700b5938acb460d685c8552e459873fa681be30082",
     "python/voice_supervisor.py": "49d84b4dd252756591e2809b8087f471d58061e06e679a89836181269135dd20",
     "sketch/src/vl53l5cx/LICENSE.md": "ef6aa872e1cec61f008808bc061d047bfdd83cbcf3da59c232c8a65f70303f63",
     "sketch/src/vl53l5cx/SparkFun_VL53L5CX_IO.cpp": "9c7668b87766eac634d1b008e46e4528726144ffa26923838799ad3af17b43f0",
@@ -989,5 +989,44 @@
       "_stop_roulade_locked": "071ef4892ee2100058eeea72645f11eedeb1731401f5907a4d1651a9259188a6",
       "_stop_sitstand_locked": "053faff0c09a30ae15c3dcd27e5f956065599b16d07cbf4e95f193f6554b0e3b"
     }
+  },
+  "emotion_pack_overlay": {
+    "feature": "microduck_emotions (16 keyframe emotions, stock duck synth)",
+    "upstream": "https://github.com/mmluankoko/xgoduck-microduck-emotions",
+    "base_versions": [
+      "0.3.9",
+      "0.3.10"
+    ],
+    "files_added": [
+      "python/custom_emotions.py",
+      "emotions_pack/"
+    ],
+    "fork_changes": {
+      "python/controller.py": [
+        "emotion manager, sound scheduling, readiness/runtime checks and sampling",
+        "play-dead fall stages (soften/push/release/rearm ramp)",
+        "_cancel_actions_locked() also stops a running emotion",
+        "status()/lease_status() expose custom_emotion(s)"
+      ],
+      "python/motion_access.py": [
+        "custom_emotion action, web seq guard, joystick/tone preemption"
+      ],
+      "python/duck_sound.py": [
+        "play_local_pcm + atomic long PCM enqueue for emotion WAVs"
+      ],
+      "python/voice_process.py": [
+        "/play-wav, /stop-wav IPC with codec/ALSA fallback"
+      ],
+      "python/main.py": [
+        "/api/emotions, /api/emotion, /api/emotions/reload bridges"
+      ],
+      "python/duck_thing.py": [
+        "PlayEmotion MCP tool (play-dead hidden from voice)"
+      ],
+      "assets/app.js + assets/index.html": [
+        "emotion card in the 9527 control page"
+      ]
+    },
+    "preserved_semantics_note": "These files are no longer byte-identical to upstream; their hashes are pinned after the intentional fork change."
   }
 }

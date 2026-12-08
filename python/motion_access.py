@@ -26,8 +26,8 @@ COCKPIT_POSES = {
     'mouth_open': ('mouth', 20.),
     'mouth_close': ('mouth', 0.),
 }
-WALK_ACTIONS = ('move', 'turn', 'pick', 'roulade', 'left_kick', 'right_kick')
-TIMED_MODEL_ACTIONS = ('pick', 'roulade', 'left_kick', 'right_kick')
+WALK_ACTIONS = ('move', 'turn', 'pick', 'roulade', 'left_kick', 'right_kick', 'custom_emotion')
+TIMED_MODEL_ACTIONS = ('pick', 'roulade', 'left_kick', 'right_kick', 'custom_emotion')
 STAND_TIMEOUT_S = 5.
 VOICE_ACTION_SECONDS = 10.
 MAX_QUEUED_ACTIONS = 4
@@ -77,6 +77,7 @@ class MotionAccess:
         self.speech_mouth = SpeechMouthMotion(controller, command_link_ready, clock)
         self.standing_since = None
         self.standing_observed = float('-inf')
+        self._emotion_web_seq = {}
 
     def _locomotion_running(self):
         return (self.controller.input_source == 'voice' and self._action_running()
@@ -104,7 +105,7 @@ class MotionAccess:
             self.controller.generation += 1
 
     def movement_state(self, status, *, ongoing=False, required_ids=LEG_IDS, local_action=False,
-                       allow_hold=False, allow_seated=False):
+                       allow_hold=False, allow_seated=False, preempt_emotion=False):
         """Confirm standing before entry; allow normal gait tilt during a lease."""
         now = self.clock()
         recovery = status.get('recovery') or {}
@@ -147,7 +148,12 @@ class MotionAccess:
             reason = '鸭子正在执行坐站或踢腿，请等待动作结束。'
         else:
             reason = ''
-        if reason or seated_head or angle >= Recovery.STAND_DEG:
+        emotion_only_block = False
+        if (not reason and not local_action and not preempt_emotion
+                and (status.get('custom_emotion') or {}).get('active')):
+            reason = '情绪表情播放中；推摇杆或发出运动指令可随时打断。'
+            emotion_only_block = True
+        if (reason and not emotion_only_block) or seated_head or (angle_known and angle >= Recovery.STAND_DEG):
             self.standing_since = None
         elif self.standing_since is None or now - self.standing_observed > .15:
             self.standing_since = now
@@ -210,6 +216,12 @@ class MotionAccess:
             return (MOUTH_ID,) if payload['mouth'] != self.controller.mouth else ()
         if kind == 'pick':
             return SERVO_IDS
+        if kind == 'custom_emotion':
+            spec = payload.get('emotion_spec')
+            ids = LEG_IDS + HEAD_IDS
+            if spec is None or spec.uses_mouth:
+                ids += (MOUTH_ID,)
+            return ids
         if kind in ('roulade', 'sit', 'left_kick', 'right_kick'):
             return LEG_IDS + HEAD_IDS + ((MOUTH_ID,) if self.controller.mouth else ())
         ids = LEG_IDS
@@ -401,6 +413,14 @@ class MotionAccess:
                 raise ValueError('Another cockpit is driving Duck.')
             if kind == 'drive' and not held:
                 raise ValueError('Joystick timed out. Release it and press again.')
+            if drive and any(twist):
+                # A real joystick push always beats a keyframe emotion.
+                if self._action_running() and self.action['kind'] == 'custom_emotion':
+                    self._finish_action('cancelled', reason='joystick takeover')
+                if self.pending:
+                    self._cancel_pending('joystick takeover')
+                if self.controller._active_emotion is not None:
+                    self.controller._stop_custom_emotion_locked()
             if drive and (self._action_running() or self.pending):
                 self.cockpit_driver = controller_id
                 self.cockpit_deadline = self.clock() + COCKPIT_LEASE_S
@@ -433,7 +453,8 @@ class MotionAccess:
                 movement = self.movement_state(
                     status, ongoing=drive and held and c.input_source == 'cockpit'
                     and (any(c.twist) or status.get('roller', {}).get('stop_pose_active')),
-                    required_ids=self._required_ids(kind, payload), allow_hold=kind == 'sit')
+                    required_ids=self._required_ids(kind, payload), allow_hold=kind == 'sit',
+                    preempt_emotion=bool(drive and twist and any(twist)))
                 if not movement['movement_ready']:
                     raise ValueError(movement['movement_block_reason'])
             if drive:
@@ -449,6 +470,47 @@ class MotionAccess:
             self._apply_action(kind, payload, source=c.input_source)
             self._manual_action_started()
             return {'ok': True}
+
+    def _accept_web_emotion_seq_locked(self, client_id, seq):
+        """Drop out-of-order button presses so a late start cannot revive a stop."""
+        if client_id is None and seq is None:
+            return True
+        if client_id is None or seq is None:
+            raise ValueError('client_id and seq must be provided together')
+        if not isinstance(client_id, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{8,64}', client_id):
+            raise ValueError('invalid emotion client id')
+        if isinstance(seq, bool) or not isinstance(seq, int) or not 0 < seq < 2**53:
+            raise ValueError('invalid emotion sequence')
+        if seq <= self._emotion_web_seq.get(client_id, 0):
+            return False
+        self._emotion_web_seq[client_id] = seq
+        if len(self._emotion_web_seq) > 32:
+            self._emotion_web_seq.pop(next(iter(self._emotion_web_seq)))
+        return True
+
+    def web_start_emotion(self, name, *, client_id=None, seq=None):
+        with self.lock:
+            if not self._accept_web_emotion_seq_locked(client_id, seq):
+                return {'ok': True, 'ignored': 'stale emotion request'}
+            c = self.controller
+            if self._action_running() and self.action['kind'] == 'custom_emotion':
+                self._finish_action('cancelled', reason='replaced by a new emotion')
+            if c._active_emotion is not None:
+                c.stop_custom_emotion()
+            self.speech_mouth.override('explicit emotion owns mouth', restore=False)
+            reply = c.start_custom_emotion(name)
+            self._manual_action_started()
+            return reply
+
+    def web_stop_emotion(self, *, client_id=None, seq=None):
+        with self.lock:
+            if not self._accept_web_emotion_seq_locked(client_id, seq):
+                return {'ok': True, 'ignored': 'stale emotion request'}
+            if self._action_running() and self.action['kind'] == 'custom_emotion':
+                self._finish_action('completed', result='Emotion stopped.')
+            reply = self.controller.stop_custom_emotion()
+            self.speech_mouth.override('emotion stopped')
+            return reply
 
     def start_action(self, kind, duration=1., session=None, remote=False, controller_id=None, sequence=None,
                      issued_at=None, **values):
@@ -496,7 +558,8 @@ class MotionAccess:
                 self._stop_gamepad_travel()
                 return {'status': 'completed', 'message': 'Torque off.'}
             if kind not in ('stand', 'move', 'turn', 'head', 'mouth', 'pick', 'roulade',
-                            'sit', 'left_kick', 'right_kick', 'walking_mode', 'default_pose'):
+                            'sit', 'left_kick', 'right_kick', 'walking_mode', 'default_pose',
+                            'custom_emotion'):
                 raise ValueError('unsupported duck action')
             if getattr(self.controller, 'battery_phase', 'normal') != 'normal':
                 raise ValueError('低电压保护中，请充电后重新使能。 Low battery protection is active.')
@@ -598,6 +661,18 @@ class MotionAccess:
             elif kind in ('left_kick', 'right_kick'):
                 duration = .4
                 payload.update(head=[0.] * 4, mouth=0.)
+            elif kind == 'custom_emotion':
+                em_spec = c.custom_emotions.get(values.get('emotion_name'))
+                if em_spec.has_fall_stages:
+                    raise ValueError('装死表情请在网页控制页手动触发。')
+                if getattr(c, 'roller_mode', False) is True:
+                    raise ValueError('情绪表情需要普通行走模式，请先关闭滑行模式。')
+                payload.update(emotion_name=em_spec.name, emotion_fingerprint=em_spec.fingerprint,
+                               emotion_sit=bool(em_spec.sit), emotion_spec=em_spec)
+                # Include the audio-enqueue wait + codec delay so the voice
+                # deadline never truncates the clip early.
+                duration = min(VOICE_ACTION_SECONDS,
+                               em_spec.duration_s + em_spec.codec_motion_delay_ms / 1000.0 + 1.5)
             forward_latched = remote and controller_id in self.remote_forward_stopped and payload['twist'][0] > 0
             if remote and not forward_latched:
                 self.remote_forward_stopped.discard(controller_id)
@@ -606,6 +681,10 @@ class MotionAccess:
             for key in ('head', 'mouth'):
                 if key in payload:
                     job['command_' + key] = payload[key]
+            if kind == 'custom_emotion':
+                job.update(emotion_name=payload['emotion_name'], awaiting_model=False,
+                           emotion_fingerprint=payload['emotion_fingerprint'],
+                           emotion_sit=payload['emotion_sit'])
             if remote:
                 job['remote_controller'] = controller_id
                 self.remember_remote(controller_id, sequence)
@@ -696,7 +775,8 @@ class MotionAccess:
         if kind != 'stand':
             movement = self.movement_state(status, ongoing=ongoing, required_ids=required_ids,
                                            local_action=kind in ('head', 'mouth'), allow_hold=kind == 'sit',
-                                           allow_seated=kind == 'head')
+                                           allow_seated=(kind == 'head' or
+                                                         (kind == 'custom_emotion' and bool(job.get('emotion_sit')))))
             if not movement['movement_ready']:
                 if ((not remote or any(payload['twist']))
                         and self._needs_stand(kind, status, required_ids, remote=remote)):
@@ -806,6 +886,13 @@ class MotionAccess:
         c = self.controller
         if c.action_preparation:
             raise ValueError('鸭子正在准备动作，请稍等。')
+        if kind == 'custom_emotion':
+            spec = c.custom_emotions.get(payload.get('emotion_name'))
+            if payload.get('emotion_fingerprint') not in (None, spec.fingerprint):
+                raise ValueError('表情资源已更新，请重试。')
+            if not (spec.sit and c.sitstand_phase == 'sit'):
+                c.set_mode('policy')
+            return c.start_custom_emotion(spec.name)
         if kind in ('mouth', *COCKPIT_ACTIONS):
             self.speech_mouth.override('explicit action owns mouth')
         action = None
@@ -965,8 +1052,11 @@ class MotionAccess:
         if self.voice_session is None or self.clock() - self.voice_seen > .8:
             self.speech_mouth.override('voice unavailable')
         elif (self.action and self.action['state'] == 'running'
-              and self.action['kind'] in ('mouth', 'pick', 'roulade', 'stand', 'sit', 'left_kick', 'right_kick')):
+              and self.action['kind'] in ('mouth', 'pick', 'roulade', 'stand', 'sit', 'left_kick',
+                                          'right_kick', 'custom_emotion')):
             self.speech_mouth.override('explicit action owns mouth')
+        elif getattr(self.controller, '_active_emotion', None) is not None:
+            self.speech_mouth.override('custom emotion owns mouth')
         else:
             self.speech_mouth.tick(status)
 
@@ -1026,7 +1116,10 @@ class MotionAccess:
             if speech:
                 self._tick_speech_locked(status)
             cockpit = self.controller.input_source == 'cockpit'
-            movement = self.movement_state(status, ongoing=cockpit or self._locomotion_running())
+            movement = self.movement_state(
+                status, ongoing=cockpit or self._locomotion_running(),
+                preempt_emotion=bool(cockpit and (any(self.controller.twist)
+                                                 or (status.get('roller') or {}).get('stop_pose_active'))))
             if self.cockpit_driver and (self.clock() >= self.cockpit_deadline
                                        or cockpit and not movement['movement_ready']):
                 self._release_cockpit()

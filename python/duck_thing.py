@@ -1,6 +1,7 @@
 """MCP exposes Duck capabilities only. No UART or Bridge access in this process."""
 import math
 import time
+from custom_emotions import EMOTION_NAME_RE, read_emotion_specs
 from iot.thing import Thing, Parameter, ValueType
 from local_ipc import request
 from motion_access import command_link_ready
@@ -38,6 +39,14 @@ class DuckThing(Thing):
              p('sequence', '会话内严格递增整数，停止也必须递增')],
             lambda a: self.remote_move(**{key: a[key].get_value()
                 for key in ('direction', 'speed', 'seconds', 'controller_id', 'sequence')}))
+        emotion_items = self._load_emotion_catalog()
+        if emotion_items:
+            em_names = [item['name'] for item in emotion_items]
+            em_desc = '、'.join(f"{item['name']}({item.get('label_zh') or item['name']})" for item in emotion_items)
+            self.add_method('PlayEmotion',
+                            f'执行带原厂合成音色与对口型头颈动作的情绪表情；若处于坐姿会先起立（坐姿表情可直接执行）。可选名称：{em_desc}',
+                            [p('name', f'情绪表情名称，可选：{", ".join(em_names)}', ValueType.STRING)],
+                            lambda a: self.play_emotion(a['name'].get_value()))
         self.add_method('GetStatus', '查询当前/排队/最近动作、模型及避障；接受不等于完成。按action_feedback_ready/head_feedback_ready判断所需关节；feedback_warning不阻止所有动作', [], lambda _: self.state())
         self.add_method('Stand', '站起来/起立/站稳：进入零速平衡；坐下后通过坐站模型起立。用GetStatus确认站稳',
                         [], lambda _: self.action(kind='stand'))
@@ -109,6 +118,8 @@ class DuckThing(Thing):
                     sitstand=motion.get('sitstand', {}), left_kick=motion.get('left_kick', {}),
                     right_kick=motion.get('right_kick', {}), pick=motion.get('pick', {}),
                     roulade=motion.get('roulade', {}), obstacle_avoidance=motion.get('obstacle_avoidance', {}),
+                    custom_emotion=motion.get('custom_emotion', {}),
+                    custom_emotions=motion.get('custom_emotions', []),
                     error=' '.join(problem for problem in problems if problem))
 
     def read_tof(self):
@@ -124,6 +135,26 @@ class DuckThing(Thing):
                     sensor={k: sensor.get(k) for k in ('state', 'fresh', 'seq', 'age_ms', 'valid_zones',
                             'center_mm', 'min_mm', 'max_mm', 'resolution', 'frequency_hz', 'grid_mm')},
                     message=front.get('blocking_reason') or sensor.get('error_message') or message)
+
+    def _load_emotion_catalog(self):
+        try:
+            data = request(self.port, self.token, '/emotions', timeout=1.5)
+            items = data.get('emotions')
+            if isinstance(items, list):
+                return [item for item in items if isinstance(item, dict)
+                        and isinstance(item.get('name'), str) and not item.get('has_fall_stages')]
+        except Exception:
+            pass
+        try:
+            specs, _ = read_emotion_specs()
+        except Exception:
+            return []
+        return [spec.metadata() for spec in specs.values() if not spec.has_fall_stages]
+
+    def play_emotion(self, name):
+        if not isinstance(name, str) or not EMOTION_NAME_RE.fullmatch(name.strip()):
+            raise ValueError('unknown emotion name')
+        return self.action(kind='custom_emotion', emotion_name=name.strip())
 
     def action(self, **body):
         result = request(self.port, self.token, '/action', dict(body, session=self.session, issued_at=self.clock()))

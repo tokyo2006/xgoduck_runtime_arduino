@@ -4,6 +4,7 @@ import os
 os.environ.setdefault('TZ', 'Asia/Shanghai')
 import time as _time
 _time.tzset()
+import time
 import secrets
 from urllib.parse import urlsplit
 
@@ -65,6 +66,11 @@ def voice_dispatch(method, path, body):
         return access.speech(**body)
     if method == 'POST' and path == '/cancel':
         return access.cancel('voice session suspended')
+    if method == 'GET' and path == '/emotions':
+        with access.lock:
+            return {'emotions': controller.custom_emotions.list_metadata(),
+                    'active': controller.custom_emotions.active_status(
+                        controller._active_emotion, time.monotonic())}
     raise ValueError('Unknown motion IPC route')
 motion_port = int(os.environ.get('DUCK_MOTION_PORT', 9531))
 voice_port = int(os.environ.get('DUCK_VOICE_PORT', 9530))
@@ -81,6 +87,27 @@ def play_battery_warning():
         print(f'[battery] Warning audio unavailable: {exc}', flush=True)
 
 controller.battery_warning = play_battery_warning
+
+def play_emotion_sound(rel_path, label='emotion', instance_id=None):
+    payload = {'path': rel_path, 'label': label}
+    if instance_id is not None:
+        payload['instance_id'] = instance_id
+    try:
+        return request(voice_port, token, '/play-wav', payload, timeout=3.5)
+    except (OSError, ValueError) as exc:
+        print(f'[custom-emotions] Emotion sound unavailable ({label}): {exc}', flush=True)
+        return {'ok': False, 'reason': 'ipc_error'}
+
+def stop_emotion_sound(upto_instance_id=None):
+    payload = {} if upto_instance_id is None else {'upto_instance_id': upto_instance_id}
+    try:
+        return request(voice_port, token, '/stop-wav', payload, timeout=2)
+    except (OSError, ValueError) as exc:
+        print(f'[custom-emotions] Emotion sound stop unavailable: {exc}', flush=True)
+        return False
+
+controller.emotion_sound = play_emotion_sound
+controller.emotion_sound_stop = stop_emotion_sound
 ui = WebUI(port=9527, cors_origins='')
 register_media(ui)
 gamepad_control = register_gamepad(
@@ -98,6 +125,38 @@ bridge_recovery = BridgeRecovery(controller, {
     'duck_servo_reply': controller.receive_servo_reply,
     'duck_cal_reply': controller.receive_cal_reply,
 })
+
+def custom_emotions_list(_body: dict = None):
+    with access.lock:
+        summary = controller.custom_emotions.summary()
+        summary['active'] = controller.custom_emotions.active_status(
+            controller._active_emotion, time.monotonic())
+        return summary
+
+def custom_emotion_run(body: dict):
+    if not isinstance(body, dict):
+        raise HTTPException(400, 'Invalid emotion request.')
+    if set(body) - {'action', 'name', 'client_id', 'seq'}:
+        raise HTTPException(400, 'Unexpected emotion field.')
+    action = body.get('action')
+    client_id, seq = body.get('client_id'), body.get('seq')
+    if (client_id is None) != (seq is None):
+        raise HTTPException(400, 'client_id and seq must be provided together.')
+    try:
+        if action == 'stop':
+            return access.web_stop_emotion(client_id=client_id, seq=seq)
+        name = body.get('name')
+        if action not in (None, 'start') or not isinstance(name, str) or not name.strip():
+            raise ValueError('Specify a name or action=stop.')
+        return access.web_start_emotion(name.strip(), client_id=client_id, seq=seq)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+
+def custom_emotions_reload(_body: dict = None):
+    try:
+        return controller.reload_custom_emotions()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 def mode(body: dict):
     try: return access.web_mode(body['mode'])
@@ -249,6 +308,9 @@ def app_version():
 
 ui.expose_api('GET', '/api/version', app_version)
 ui.expose_api('GET', '/api/status', controller.status)
+ui.expose_api('GET', '/api/emotions', custom_emotions_list)
+ui.expose_api('POST', '/api/emotion', custom_emotion_run)
+ui.expose_api('POST', '/api/emotions/reload', custom_emotions_reload)
 ui.expose_api('GET', '/api/tof/status', tof_status)
 ui.expose_api('POST', '/api/tof/avoidance', tof_avoidance)
 ui.expose_api('GET', '/api/voice/status', voice.status)

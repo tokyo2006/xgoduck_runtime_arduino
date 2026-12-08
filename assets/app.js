@@ -157,7 +157,12 @@ const serverMessages=new Map([
   ['低电压保护中，请充电后重新使能。 Low battery protection is active.','低电压保护中，请充电后重新使能。','Low battery protection is active. Recharge before enabling torque.'],
   ['IMU 标定文件无效或为旧版。请在 9527 的 Control 页重新标定 IMU。','IMU 标定文件无效或为旧版，请重新标定 IMU。','The IMU calibration file is invalid or outdated. Calibrate the IMU again.'],
   ['STM32 未确认舵机使能，请重新点击「站起来」。','STM32 未确认舵机使能，请重新发送动作指令。','STM32 did not confirm torque enable. Send the command again.'],
-  ['鸭子正在准备动作，请稍等。','小鸭正在准备动作，请稍等。','Duck is preparing an action. Please wait.']
+  ['鸭子正在准备动作，请稍等。','小鸭正在准备动作，请稍等。','Duck is preparing an action. Please wait.'],
+  ['another emotion is already running','另一个表情正在播放，请先停止。','Another emotion is already playing. Stop it first.'],
+  ['custom emotions are reloading; try again shortly','表情正在重载，请稍后再试。','Emotions are reloading; try again shortly.'],
+  ['unknown custom emotion','未知的表情名称。','Unknown emotion name.'],
+  ['装死表情请在网页控制页手动触发。','装死表情请在网页控制页手动触发。','Play-dead emotions must be triggered manually from this page.'],
+  ['另一个表情正在播放，请先停止。','另一个表情正在播放，请先停止。','Another emotion is already playing. Stop it first.']
 ].map(([original,zh,en=original])=>[original,[en,zh]]));
 function localizeMessage(message){
   if(!message)return '';
@@ -277,6 +282,104 @@ $('sitstand').onclick=async()=>{
   }catch(e){showError(e);}
   finally{sitstandBusy=false;showSitstand({phase:sitstandPhase});}
 };
+// ---- custom keyframe emotions -------------------------------------------
+let emotionItems=[], emotionBusy=false, emotionActiveName=null;
+let emotionReady=false, emotionBlockReason='', seatedEmotionReady=false, seatedEmotionBlockReason='';
+let emotionReqSeq=0;
+const emotionClientId=(()=>{
+  try{
+    const key='xgoduck.emotionClientId';
+    let v=sessionStorage.getItem(key);
+    if(!v){
+      v=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(16).slice(2)+Date.now().toString(16)).replace(/-/g,'').slice(0,24);
+      sessionStorage.setItem(key,v);
+    }
+    return v;
+  }catch(_){return Math.random().toString(16).slice(2,26);}
+})();
+async function postWithTimeout(path,body,timeout=4500){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeout);
+  try{
+    const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:controller.signal});
+    const x=await r.json();
+    if(!r.ok)throw new Error(typeof x.detail==='string'&&x.detail?x.detail:'Request failed.');
+    return x;
+  }finally{clearTimeout(timer);}
+}
+function emotionLabel(item){return t(item.label_en||item.name,item.label_zh||item.name);}
+function refreshCustomEmotionLabels(){
+  const wrap=$('custom-emotions-buttons');
+  for(const b of wrap.querySelectorAll('button[data-custom-emotion]')){
+    const item=emotionItems.find(e=>e.name===b.dataset.customEmotion);
+    if(item)b.textContent=emotionLabel(item);
+  }
+}
+function renderCustomEmotions(emotions,active,ready,blockReason,seatedReady,seatedReason){
+  if(!Array.isArray(emotions))return;
+  emotionItems=emotions;
+  emotionReady=!!ready;emotionBlockReason=blockReason||'';
+  seatedEmotionReady=!!seatedReady;seatedEmotionBlockReason=seatedReason||'';
+  emotionActiveName=active&&active.active?active.name:null;
+  $('custom-emotions-section').hidden=!emotions.length;
+  if(!emotions.length)return;
+  const wrap=$('custom-emotions-buttons');
+  const signature=emotions.map(e=>`${e.name}|${e.label_zh||''}|${e.label_en||''}|${e.sit?'s':'w'}`).join(';');
+  if(wrap.dataset.signature!==signature){
+    wrap.dataset.signature=signature;
+    wrap.innerHTML='';
+    for(const em of emotions){
+      const b=document.createElement('button');
+      b.type='button';b.dataset.customEmotion=em.name;
+      b.onclick=()=>runCustomEmotion(em.name);
+      wrap.appendChild(b);
+    }
+  }
+  refreshCustomEmotionLabels();
+  for(const b of wrap.querySelectorAll('button[data-custom-emotion]')){
+    const em=emotions.find(e=>e.name===b.dataset.customEmotion);
+    const usable=!!em&&(em.sit?(emotionReady||seatedEmotionReady):emotionReady);
+    b.disabled=emotionBusy||imuCalibrationActive||!usable;
+    b.classList.toggle('active-emotion',!!em&&emotionActiveName===em.name);
+  }
+  setText('custom-emotions-badge',()=>t(`Emotions ${emotions.length}`,`情绪 ${emotions.length}`));
+  const activeItem=emotions.find(e=>e.name===emotionActiveName);
+  const note=activeItem?t('Playing: ','播放中：')+emotionLabel(activeItem)
+    :(emotionBlockReason||seatedEmotionBlockReason||t('Emotions are ready.','情绪表情已就绪。'));
+  setText('custom-emotions-note',()=>note);
+  $('custom-emotion-stop').hidden=!emotionActiveName;
+}
+async function runCustomEmotion(name){
+  if(emotionBusy||imuCalibrationActive)return;
+  const seq=++emotionReqSeq;
+  emotionBusy=true;
+  try{
+    await postWithTimeout('emotion',{name,client_id:emotionClientId,seq});
+    const item=emotionItems.find(e=>e.name===name);
+    setText('message',()=>t('Emotion: ','表情：')+(item?emotionLabel(item):name));
+  }catch(e){
+    if(e&&e.name==='AbortError'){
+      const stopSeq=++emotionReqSeq;
+      await postWithTimeout('emotion',{action:'stop',client_id:emotionClientId,seq:stopSeq},2000).catch(()=>{});
+    }
+    showError(e);
+  }finally{
+    emotionBusy=false;
+    renderCustomEmotions(emotionItems,{active:!!emotionActiveName,name:emotionActiveName},
+      emotionReady,emotionBlockReason,seatedEmotionReady,seatedEmotionBlockReason);
+  }
+}
+$('custom-emotion-stop').onclick=async()=>{
+  if(emotionBusy)return;
+  const seq=++emotionReqSeq;
+  emotionBusy=true;
+  try{await postWithTimeout('emotion',{action:'stop',client_id:emotionClientId,seq},3000);}
+  catch(e){showError(e);}
+  finally{emotionBusy=false;}
+};
+$('language').addEventListener('click',()=>{setTimeout(refreshCustomEmotionLabels,0);});
+window.addEventListener('languagechange',()=>refreshCustomEmotionLabels());
 $('stop').onclick=()=>{zero();setMode('off')};
 const keys=new Set(), sticks={left:{x:0,y:0},right:{x:0,y:0}}, resetSticks=[];
 let motion=[0,0,0], targetMotion=[0,0,0];
@@ -458,6 +561,7 @@ function updateControlsForImuCalibration(){
   if(imuCalibrationActive){
     document.querySelectorAll('[data-mode]').forEach(b=>b.disabled=true);
     for(const id of ['pick','roulade','sitstand','left_kick','right_kick','roller-mode'])$(id).disabled=true;
+    for(const b of document.querySelectorAll('#custom-emotions-buttons button'))b.disabled=true;
   }
 }
 function keyCommand(){updateMotion();sendCommand();}
@@ -516,6 +620,8 @@ if(!rollerBusy)showActionSettings(s.deployment);
 imuFilters.forEach(([id,key])=>{if(document.activeElement!==$(id)){$(id).value=s.deployment[key];$(id+'-value').textContent=(+$(id).value).toFixed(2);}});
 const recovery=s.recovery, pick=s.pick, roulade=s.roulade, sitstand=s.sitstand, rightKick=s.right_kick;
 showPreparation(s.action_preparation?.active);
+renderCustomEmotions(s.custom_emotions,s.custom_emotion,!!s.emotion_ready,s.emotion_block_reason||'',
+  !!s.seated_emotion_ready,s.seated_emotion_block_reason||'');
 const kick=s.left_kick?.active?s.left_kick:rightKick;
 const sitActive=!!sitstand?.active, kickRunning=!!kick?.active;
 sitstandReady=!!sitstand&&!!s.control_ready&&recovery?.phase==='walk'&&!pick?.active&&!roulade?.active&&!kickRunning&&!actionPreparing;
@@ -535,6 +641,7 @@ if(recovery){
       :sitActive?(sitstand.phase==='sit'?t('Sitting','坐姿'):t('Standing up','正在站起'))
       :roulade?.active?t(...actionLabels.roulade)
       :pick?.active?t(...actionLabels.pick)
+      :s.custom_emotion?.active?t(s.custom_emotion.label_en||'Emotion',s.custom_emotion.label_zh||'表情')
       :t(...(recoveryLabels[recovery.phase]||[recovery.phase,recovery.phase]));
   };
   setText('recovery-phase',()=>recovery.active?phaseLabel():t('idle','待机'));

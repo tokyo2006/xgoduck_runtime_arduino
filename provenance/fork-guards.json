@@ -109,6 +109,103 @@
       "name": "wake-cue-credits",
       "exists": "python/assets/CREDITS.md",
       "reason": "鸭叫录音的 CC BY-SA 署名"
+    },
+    {
+      "name": "custom-emotions-module",
+      "exists": "python/custom_emotions.py",
+      "contains": [
+        "class CustomEmotionManager"
+      ],
+      "reason": "情绪关键帧/音效模块；上游没有，同步时整文件必须保留"
+    },
+    {
+      "name": "custom-emotions-pack",
+      "exists": "emotions_pack/manifest.json",
+      "contains": [],
+      "reason": "16 项情绪清单与素材（keyframes + 48k WAV）"
+    },
+    {
+      "name": "custom-emotions-api",
+      "file": "python/main.py",
+      "contains": [
+        "/api/emotions",
+        "/api/emotion",
+        "/api/emotions/reload",
+        "controller.emotion_sound"
+      ],
+      "reason": "9527 控制页与语音进程的情绪 IPC/HTTP 桥接"
+    },
+    {
+      "name": "custom-emotions-ipc",
+      "file": "python/voice_process.py",
+      "contains": [
+        "/play-wav",
+        "/stop-wav",
+        "play_emotion_wav",
+        "_mark_emotion_cancelled"
+      ],
+      "reason": "情绪 WAV 走语音 Codec/ALSA，instance_id 防旧请求复活"
+    },
+    {
+      "name": "custom-emotions-sound",
+      "file": "python/duck_sound.py",
+      "contains": [
+        "play_local_pcm",
+        "_enqueue_long_pcm_atomic",
+        "cancel_local_prefix"
+      ],
+      "reason": "长 PCM 原子入队 + TTS 抢占，上游 duck_sound 没有这些接口"
+    },
+    {
+      "name": "custom-emotions-tool",
+      "file": "python/duck_thing.py",
+      "contains": [
+        "PlayEmotion",
+        "has_fall_stages",
+        "_load_emotion_catalog"
+      ],
+      "reason": "语音/MCP 触发基础表情，装死变体只允许网页手动触发"
+    },
+    {
+      "name": "custom-emotions-controller",
+      "file": "python/controller.py",
+      "contains": [
+        "_sample_active_emotion_locked",
+        "_emotion_ready_locked",
+        "start_custom_emotion",
+        "_step_fall_emotion_locked",
+        "'custom_emotions'"
+      ],
+      "reason": "情绪时间轴、运行时安全复核与三版装死倒地/回正阶段"
+    },
+    {
+      "name": "custom-emotions-access",
+      "file": "python/motion_access.py",
+      "contains": [
+        "custom_emotion",
+        "web_start_emotion",
+        "_accept_web_emotion_seq_locked"
+      ],
+      "reason": "语音动作调度、网页按钮防乱序、摇杆抢占表情"
+    },
+    {
+      "name": "custom-emotions-ui",
+      "file": "assets/app.js",
+      "contains": [
+        "renderCustomEmotions",
+        "custom-emotions-buttons",
+        "postWithTimeout"
+      ],
+      "reason": "控制页情绪卡片渲染与防迟到包"
+    },
+    {
+      "name": "custom-emotions-html",
+      "file": "assets/index.html",
+      "contains": [
+        "custom-emotions-section",
+        "custom-emotion-stop"
+      ],
+      "reason": "控制页情绪卡片容器"
     }
   ]
 }
