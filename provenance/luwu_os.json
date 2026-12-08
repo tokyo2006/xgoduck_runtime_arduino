@@ -42,7 +42,7 @@
   },
   "sha256_packaged": {
     "LICENSE": "ceb6e06c708f6ce983ea2be4adbb1b852ff29d807bd8980bc4bffc69b8a38186",
-    "apps/ai/wakeword_manager.py": "c9437a2ce949d8753dbc116a0abc0bbd42e6f5fb822b4089d9f468cb842dca00",
+    "apps/ai/wakeword_manager.py": "755e9678a624a3f022f983981fe6371381f9a502456d459cde027c84ba31f8ec",
     "apps/voice_chat/ambient_sound.py": "e5c896a93ff6fb91766531963125dc59ef5bc29a7c1011d691806a82cfe469c6",
     "apps/voice_chat/application.py": "326eb8785ad441db1083e30f2c4a0fab87716c8383a9c8c2ffdc6653ecee287a",
     "apps/voice_chat/audio_codec.py": "2085c16d96a59b4e93e4822ea41cda0446b36cd0f7837f67964e270985c1cca0",

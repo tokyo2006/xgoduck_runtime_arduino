@@ -56,6 +56,14 @@
       "reason": "ToF 失效即停的 fail-closed 逻辑，上游没有"
     },
     {
+      "name": "two-stage-wake",
+      "file": "python/vendor/luwu_os/apps/ai/wakeword_manager.py",
+      "contains": [
+        "low_streak >= 2"
+      ],
+      "reason": "0.3.10 单窗阈值 0.5 要求喊两次；擦边分数连续两窗也算命中，保证一次喊话可用"
+    },
+    {
       "name": "tof-set-enabled",
       "file": "python/forward_avoidance.py",
       "contains": [

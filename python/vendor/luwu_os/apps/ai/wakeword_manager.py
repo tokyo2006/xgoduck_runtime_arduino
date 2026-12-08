@@ -404,6 +404,9 @@ class WakeWordManager:
         stats = self._capture_stats
         sequence = 0
         last_trigger = -math.inf
+        # 两级触发：高分单窗直接命中；擦边分数（>= 阈值的 64%）连续两窗也算命中，
+        # 这样一次「小鸭小鸭」不必喊两遍（两窗间隔 80ms，正常语句会连续多窗接近）。
+        low_streak = 0
         peak_score = 0.0
         chunk_count = 0
         last_diag = time.time()
@@ -543,10 +546,13 @@ class WakeWordManager:
                         last_diag = now
 
                     triggered_at = time.monotonic()
-                    if score >= threshold and triggered_at - last_trigger >= self._cooldown_sec:
+                    low_streak = low_streak + 1 if score >= threshold * 0.64 else 0
+                    if ((score >= threshold or low_streak >= 2)
+                            and triggered_at - last_trigger >= self._cooldown_sec):
                         if self._detection_context is not None and self._detection_context() != context:
                             continue
                         last_trigger = triggered_at
+                        low_streak = 0
                         print(
                             f"[WakeWord] 检测到唤醒词! "
                             f"置信度={score:.4f} "
