@@ -47,6 +47,26 @@
     WiFi；ToF 有最终裁决权（近处停、不后退）；丢失 1.5s 停+原地找，多人/障碍/摔倒/低电压停。
   - 「散散步」不依赖视觉（纯状态机 + ToF），可以单独做，和这条解耦。
 
+- [ ] **户外配网：AP 回退 + 强制门户 + 多 Wi-Fi 管理**（2026-12-08 搁置，担心弄坏板子网络）
+  - 想法：无网时板子开热点 `XGO-Duck`，手机连上自动弹配网页，扫描并选择附近 Wi-Fi、输入密码；
+    9527 再加一个「网络」页，管理多个已保存 Wi-Fi（增删/优先级/立即切换），让板子自动连。
+  - 可行性（已查证）：UNO Q 的 NetworkManager 支持 `nmcli device wifi hotspot`，AP IP 是
+    `10.42.0.1`；Project Hub 的 Humdrum 已用「NM shared + 通配 DNS + RFC 8910 门户」跑通。
+    但必须跑在**主机侧**，App Lab 容器没有权限操作 NetworkManager；`app.yaml` 已发布
+    9527/9528，AP 客户端访问 `10.42.0.1:9527` 没问题。多 Wi-Fi 是 NM 原生 profile。
+  - **搁置原因（用户明确担心）**：一旦改坏网络配置，板子连不上，现场无法恢复。AP 模式还会
+    占用唯一射频（AP 与家里 Wi-Fi 不能同时用），App Lab 自己的 Wi-Fi 管理可能与热点抢配置。
+  - 恢复前提（缺一不可）：
+    1. 确认一条**不依赖 Wi-Fi 的救援通道**（USB-C 串口/App Lab 终端/以太网 USB 网卡）能在
+       无网、无 SSH 的情况下拿到 root shell；
+    2. 实现前先备份 `/etc/NetworkManager/system-connections`，并写好一条命令回滚
+       （删除热点 profile + 重新激活原 Wi-Fi）；
+    3. 实机验证 AP 模式下 `nmcli device wifi rescan` 可用、安卓/iPhone 能自动弹门户；
+    4. 验证 App Lab 的 Wi-Fi 管理不会删掉/覆盖热点 profile；
+    5. 默认不动已有 profile，只新增；STA 永远优先，AP 仅在 30 秒内连不上任何已保存网络时启动。
+  - 若恢复，分两期：P0 主机侧 `duck-netd`（AP 回退 + 门户配网）；P1 9527「网络」卡片
+    （经 Docker 网关 + token 调 `duck-netd`，`media_proxy` 已有网关探测可复用）。
+
 - [ ] **NAS 本地 3B VLM 评估（物品寻找）**
   - VLX-Seek 1.5 只开源了 10B，NAS（16GB，可用 4GB）跑不动。
   - 可评估 Qwen2.5-VL-3B int4（约 2GB），接受 3~8 秒延迟换离线可用。
