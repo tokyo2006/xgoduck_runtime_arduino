@@ -780,10 +780,11 @@ class MotionAccess:
             raise ValueError('Exit calibration / servo setup first.')
         c._require_battery()
         emotion = c._active_emotion
-        if (emotion is not None and emotion.get('silent')
+        if (emotion is not None and 'fall_stage' not in emotion
                 and job['kind'] not in ('head', 'mouth')):
-            # A conversational gesture never blocks a deliberate action, and
-            # the status snapshot below must already reflect its removal.
+            # A deliberate action always wins over a keyframe emotion (silent
+            # or audible), and the snapshot below must already see it gone.
+            # A running play-dead sequence is never preempted here.
             c.stop_custom_emotion()
         status = c.status()
         kind = job['kind']

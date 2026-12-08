@@ -133,6 +133,18 @@ class ReactionGestureTest(baseline.BaselineTest):
         self.assertEqual(reply['status'], 'accepted', reply)
         self.assertIsNone(self.c._active_emotion)
 
+    def test_deliberate_action_preempts_an_audible_emotion_too(self):
+        self.c.start_custom_emotion('sad')
+        self.assertTrue(self.sound_event.wait(1.0))
+        self.access.heartbeat(101)
+        for _ in range(70):
+            self.tick(1)
+            self.access.tick()
+        self.access.heartbeat(101)
+        reply = self.access.start_action(kind='move', twist=[.08, 0, 0], duration=2, session=101)
+        self.assertEqual(reply['status'], 'accepted', reply)
+        self.assertIsNone(self.c._active_emotion)
+
     def test_low_battery_blocks_a_reaction(self):
         self.c.battery_phase = 'warning'
         self.assertFalse(self.c.react_emotion('happy')['ok'])
