@@ -36,6 +36,7 @@ class FakeApp:
 
     async def start_chat(self, wake_word=None):
         self.started.append(wake_word)
+        self.state = 'connecting'   # 真机上 start_chat 会立刻进 connecting
 
     async def stop_chat(self):
         if self.fail_stop:
@@ -144,3 +145,19 @@ class AckTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(seen['url'], 'http://server:8003/api/reminders/ack')
         self.assertIn(b'abc123', seen['body'])
+
+
+class CollisionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_session_still_connecting_is_left_alone(self):
+        app = FakeApp(state='connecting')
+        self.assertFalse(await reminder_bridge.notify_reminder(app, '[reminder] x 喝水'))
+        self.assertEqual(app.started, [])
+        self.assertEqual(app.audio.cleared, 0)
+
+    async def test_a_start_that_never_opened_a_session_is_not_success(self):
+        class StuckApp(FakeApp):
+            async def start_chat(self, wake_word=None):
+                pass  # 会话锁被占用时上游就是直接返回
+
+        app = StuckApp(state='idle')
+        self.assertFalse(await reminder_bridge.notify_reminder(app, '[reminder] x 喝水'))

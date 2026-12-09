@@ -9,6 +9,7 @@ import time
 import urllib.request
 
 IDLE = 'idle'
+CONNECTING = 'connecting'
 LISTENING = 'listening'
 SPEAKING = 'speaking'
 
@@ -17,9 +18,14 @@ async def prepare_for_notify(app) -> bool:
     """把设备从不适合播报的状态拉回 idle；正在出声时直接打断。"""
     if getattr(app, '_closing', False):
         return False
+    state = getattr(app, 'state', None)
+    if state == CONNECTING:
+        # 另一次会话正在建立（通常是同一秒到达的轮询投递）。让它继续，
+        # 否则两边都会拆掉对方的会话，最后谁都没出声。
+        return False
     audio = getattr(app, 'audio', None)
     playing = audio is not None and not audio.is_playback_idle()
-    if getattr(app, 'state', None) == IDLE and not playing:
+    if state == IDLE and not playing:
         return True
     try:
         if audio is not None:
@@ -39,7 +45,8 @@ async def notify_reminder(app, text: str) -> bool:
     if not await prepare_for_notify(app):
         return False
     await app.start_chat(wake_word=text)
-    return True
+    # start_chat 在会话锁被占用时会直接返回；没有真的建起会话就不要报成功。
+    return getattr(app, 'state', None) != IDLE
 
 
 async def wait_for_speech(app, timeout: float = 25.0) -> bool:
