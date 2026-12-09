@@ -74,3 +74,38 @@ class YoloDetector:
             y2 = (xy[i, 3] - dy) / scale
             out.append((int(class_ids_all[i]), float(conf[i]), (x1, y1, x2, y2)))
         return out
+
+
+class OrangeBlobDetector:
+    """Colour fallback for the plush pumpkin: COCO has no pumpkin class and
+    YOLOv8n misses it at close range even as 'orange'. A bright orange blob
+    with a sane aspect ratio is a much stronger signal for this toy."""
+
+    def __init__(self, min_area=300, min_saturation=120, min_value=80):
+        self.min_area = int(min_area)
+        self.lower = np.array([5, int(min_saturation), int(min_value)], dtype=np.uint8)
+        self.upper = np.array([25, 255, 255], dtype=np.uint8)
+        self.kernel = np.ones((5, 5), np.uint8)
+        self.close = np.ones((9, 9), np.uint8)
+
+    def detect(self, frame, class_ids=None):
+        if class_ids is not None and COCO_ORANGE not in class_ids:
+            return []
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, self.lower, self.upper)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self.kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self.close)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        best = None
+        best_area = 0.0
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            if area < self.min_area or area <= best_area:
+                continue
+            x, y, w, h = cv2.boundingRect(contour)
+            if h <= 0 or not 0.5 <= w / h <= 2.0:
+                continue
+            best, best_area = (x, y, x + w, y + h), area
+        if best is None:
+            return []
+        return [(COCO_ORANGE, 1.0, best)]

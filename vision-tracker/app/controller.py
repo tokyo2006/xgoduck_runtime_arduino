@@ -81,8 +81,11 @@ class Servo:
         tof_engaged = (tof_mm is not None and tof_mm <= lim.tof_engage_mm)
         if tof_engaged:
             # Inside the ToF's useful range the range finder owns the last
-            # approach: keep walking until the target is at the stop distance,
-            # regardless of how large the bounding box looks.
+            # approach: walk straight until the target is at the stop distance.
+            # Do not steer from the bbox here: at ~30 cm the real target can
+            # leave the frame and the colour blob may latch onto orange
+            # furniture at the edge.
+            yaw = 0.0
             if tof_mm >= lim.min_tof_mm:
                 forward = lim.forward_speed
             else:

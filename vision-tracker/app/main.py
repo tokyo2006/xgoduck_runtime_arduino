@@ -14,7 +14,7 @@ import cv2
 import yaml
 
 from .controller import Command, Limits, Servo
-from .detector import COCO_ORANGE, COCO_PERSON, COCO_SPORTS_BALL, YoloDetector
+from .detector import COCO_ORANGE, COCO_PERSON, COCO_SPORTS_BALL, OrangeBlobDetector, YoloDetector
 from .source import (CockpitDriver, FakeDriver, FramePollSource, Light, MjpegSource,
                      TofPoller, TofReader, Twist, tof_payload)
 from .tracker import Detection, IouTracker
@@ -65,6 +65,7 @@ def main(argv=None):
     detector = YoloDetector(args.model, imgsz=tracking.get("detect_imgsz", 480),
                             score_threshold=float(tracking.get("score_threshold", 0.35)),
                             num_threads=tracking.get("detect_threads", 2))
+    color_detector = OrangeBlobDetector(min_area=tracking.get("color_min_area", 300))
     tracker = IouTracker()
     servo = Servo(Limits(
         yaw_gain=tracking["yaw_gain"],
@@ -143,6 +144,7 @@ def main(argv=None):
         ).start()
         print(f"[track] preview: http://<this-host>:{args.port}/", flush=True)
     was_sending = False
+    last_track_at = 0.0
     try:
         while running:
             if args.seconds and time.monotonic() - started_at >= args.seconds:
@@ -187,7 +189,8 @@ def main(argv=None):
                 continue
 
             if frame_no % every == 0:
-                dets = detector.detect(frame, class_ids=[class_id])
+                active = color_detector if target_name in ("pumpkin", "orange") else detector
+                dets = active.detect(frame, class_ids=[class_id])
                 tracks = tracker.update([Detection(c, s, b) for c, s, b in dets])
             else:
                 tracks = tracker.update([])
@@ -214,6 +217,14 @@ def main(argv=None):
             else:
                 bbox = None
 
+            if track is not None:
+                last_track_at = time.monotonic()
+            elif (tof_mm is not None
+                  and time.monotonic() - last_track_at <= tracking.get("tof_fallback_s", 2.0)):
+                # The plush pumpkin fills the frame and the colour blob can drop
+                # at ~30 cm. The range finder now sees it, so keep a straight
+                # approach governed by ToF instead of spinning to search.
+                bbox = (0.5, 0.5, 0.2, 0.5)
             cmd: Command = servo.step(bbox, tof_mm, period)
             if sending:
                 # 先补一次租约，再发本帧速度；检测慢的时候也不会让板端超时归零

@@ -22,7 +22,8 @@ faces:
 tracking:
   target: pumpkin         # person | ball | orange | pumpkin
   detect_every: 2         # run the detector every N frames; tracker fills the gaps
-  score_threshold: 0.20   # YOLOv8n sees the pumpkin as "orange" at ~0.25
+  score_threshold: 0.20   # YOLOv8n fallback for person/ball
+  color_min_area: 300     # plush pumpkin: orange blob, no COCO class
   detect_threads: 2       # N100: 2 threads = 63 ms/frame, 4 = 48 ms but starves ASR
   detect_imgsz: 480
   target_fps: 12
@@ -32,11 +33,12 @@ tracking:
   max_yaw: 0.35            # rad/s, board limit is 1.0
   approach_below: 0.65    # bbox height ratio below this -> walk forward
   retreat_above: 0.95     # bbox height ratio above this -> stop (never reverse)
-  forward_speed: 0.06     # m/s, board limit is 0.15
+  forward_speed: 0.10     # m/s, board limit is 0.15
   back_speed: 0.00
   search_yaw: 0.25        # rad/s spin when the target is lost
   lost_grace_s: 1.5       # keep the last command this long before searching
   tof_engage_mm: 1000     # vision-only beyond 1 m; ToF takes over inside
+  tof_fallback_s: 2.0     # keep a ToF-only approach this long if the blob drops
   min_tof_mm: 130         # inside 1 m ToF owns the final approach
   stop_tof_mm: 100        # stop at ~10 cm from the target
   light_when_lost: true

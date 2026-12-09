@@ -74,3 +74,10 @@ def test_regaining_target_clears_search_mode():
         s.step(None, None, 0.3)
     cmd = s.step((0.5, 0.5, 0.1, 0.3), tof_mm=2000, dt=0.1)
     assert not cmd.searching
+
+
+def test_tof_engaged_drives_straight_even_with_an_off_centre_box():
+    s = Servo(Limits(tof_engage_mm=1000, min_tof_mm=130, max_forward_delta=1.0))
+    cmd = s.step((0.05, 0.5, 0.3, 0.4), tof_mm=600, dt=0.1)
+    assert cmd.yaw == 0.0
+    assert cmd.forward > 0
