@@ -119,7 +119,10 @@ class DuckThing(Thing):
                     right_kick=motion.get('right_kick', {}), pick=motion.get('pick', {}),
                     roulade=motion.get('roulade', {}), obstacle_avoidance=motion.get('obstacle_avoidance', {}),
                     custom_emotion=motion.get('custom_emotion', {}),
-                    custom_emotions=motion.get('custom_emotions', []),
+                    # The full 16-item catalog is ~10 KB and pushed the
+                    # MCP reply past the gateway's 16 KB payload cap, which
+                    # dropped the MQTT link mid tool-call. The PlayEmotion
+                    # tool description already lists the names.
                     error=' '.join(problem for problem in problems if problem))
 
     def read_tof(self):

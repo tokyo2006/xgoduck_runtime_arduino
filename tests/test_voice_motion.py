@@ -558,6 +558,19 @@ class VoiceMotionTest(unittest.TestCase):
                 self.assertEqual(self.c.twist, [0, 0, 0])
                 self.assertEqual(self.c.mode, 'policy')
 
+    def test_get_status_omits_the_emotion_catalog_to_stay_under_the_mqtt_cap(self):
+        self.c.status = Mock(return_value=dict(self.motion_status, mode=self.c.mode,
+            enabled=self.c.feedback.enabled, recovery=self.c.recovery.status(),
+            custom_emotion={'active': True, 'name': 'sad'},
+            custom_emotions=[{'name': f'e{i}', 'label_zh': '情绪' * 20} for i in range(16)]))
+        reply = self.mcp().handle_message({'id': 1, 'method': 'tools/call',
+            'params': {'name': 'Duck.GetStatus'}})['result']
+        self.assertFalse(reply['isError'], reply)
+        data = json.loads(reply['content'][0]['text'])
+        self.assertNotIn('custom_emotions', data)
+        self.assertEqual(data['custom_emotion']['name'], 'sad')
+        self.assertLess(len(reply['content'][0]['text'].encode()), 14000)
+
     def test_action_status_and_logs_report_command_elapsed_time_and_stop_reason(self):
         from unittest.mock import patch
         with patch('builtins.print') as output:
