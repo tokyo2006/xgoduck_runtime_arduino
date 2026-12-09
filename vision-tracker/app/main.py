@@ -65,7 +65,9 @@ def main(argv=None):
     detector = YoloDetector(args.model, imgsz=tracking.get("detect_imgsz", 480),
                             score_threshold=float(tracking.get("score_threshold", 0.35)),
                             num_threads=tracking.get("detect_threads", 2))
-    color_detector = OrangeBlobDetector(min_area=tracking.get("color_min_area", 300))
+    color_detector = OrangeBlobDetector(
+        min_area=tracking.get("color_min_area", 300),
+        min_saturation=tracking.get("color_saturation", 150))
     tracker = IouTracker()
     servo = Servo(Limits(
         yaw_gain=tracking["yaw_gain"],

@@ -81,7 +81,7 @@ class OrangeBlobDetector:
     YOLOv8n misses it at close range even as 'orange'. A bright orange blob
     with a sane aspect ratio is a much stronger signal for this toy."""
 
-    def __init__(self, min_area=300, min_saturation=120, min_value=80):
+    def __init__(self, min_area=300, min_saturation=150, min_value=80):
         self.min_area = int(min_area)
         self.lower = np.array([5, int(min_saturation), int(min_value)], dtype=np.uint8)
         self.upper = np.array([25, 255, 255], dtype=np.uint8)

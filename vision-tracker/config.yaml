@@ -24,6 +24,7 @@ tracking:
   detect_every: 2         # run the detector every N frames; tracker fills the gaps
   score_threshold: 0.20   # YOLOv8n fallback for person/ball
   color_min_area: 300     # plush pumpkin: orange blob, no COCO class
+  color_saturation: 150   # the wooden chair is orange too; keep only vivid orange
   detect_threads: 2       # N100: 2 threads = 63 ms/frame, 4 = 48 ms but starves ASR
   detect_imgsz: 480
   target_fps: 12
