@@ -25,6 +25,10 @@ tracking:
   score_threshold: 0.20   # YOLOv8n fallback for person/ball
   color_min_area: 300     # plush pumpkin: orange blob, no COCO class
   color_saturation: 150   # the wooden chair is orange too; keep only vivid orange
+  color_min_cx: 0.15      # ignore orange furniture at the frame edges
+  color_max_cx: 0.85
+  color_min_cy: 0.50      # floor target only, not shelves
+  color_max_cy: 0.95
   detect_threads: 2       # N100: 2 threads = 63 ms/frame, 4 = 48 ms but starves ASR
   detect_imgsz: 480
   target_fps: 12

@@ -67,7 +67,9 @@ def main(argv=None):
                             num_threads=tracking.get("detect_threads", 2))
     color_detector = OrangeBlobDetector(
         min_area=tracking.get("color_min_area", 300),
-        min_saturation=tracking.get("color_saturation", 150))
+        min_saturation=tracking.get("color_saturation", 150),
+        min_cx=tracking.get("color_min_cx", 0.15), max_cx=tracking.get("color_max_cx", 0.85),
+        min_cy=tracking.get("color_min_cy", 0.50), max_cy=tracking.get("color_max_cy", 0.95))
     tracker = IouTracker()
     servo = Servo(Limits(
         yaw_gain=tracking["yaw_gain"],

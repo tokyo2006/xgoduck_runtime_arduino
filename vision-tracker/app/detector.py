@@ -81,8 +81,11 @@ class OrangeBlobDetector:
     YOLOv8n misses it at close range even as 'orange'. A bright orange blob
     with a sane aspect ratio is a much stronger signal for this toy."""
 
-    def __init__(self, min_area=300, min_saturation=150, min_value=80):
+    def __init__(self, min_area=300, min_saturation=150, min_value=80,
+                 min_cx=0.15, max_cx=0.85, min_cy=0.50, max_cy=0.95):
         self.min_area = int(min_area)
+        self.min_cx, self.max_cx = float(min_cx), float(max_cx)
+        self.min_cy, self.max_cy = float(min_cy), float(max_cy)
         self.lower = np.array([5, int(min_saturation), int(min_value)], dtype=np.uint8)
         self.upper = np.array([25, 255, 255], dtype=np.uint8)
         self.kernel = np.ones((5, 5), np.uint8)
@@ -96,6 +99,7 @@ class OrangeBlobDetector:
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self.kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self.close)
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        frame_h, frame_w = frame.shape[:2]
         best = None
         best_area = 0.0
         for contour in contours:
@@ -104,6 +108,11 @@ class OrangeBlobDetector:
                 continue
             x, y, w, h = cv2.boundingRect(contour)
             if h <= 0 or not 0.5 <= w / h <= 2.0:
+                continue
+            cx, cy = (x + w / 2) / frame_w, (y + h / 2) / frame_h
+            # The room has orange furniture at the left edge and on shelves;
+            # the duck's floor target lives in the lower-middle of the frame.
+            if not (self.min_cx <= cx <= self.max_cx and self.min_cy <= cy <= self.max_cy):
                 continue
             best, best_area = (x, y, x + w, y + h), area
         if best is None:
