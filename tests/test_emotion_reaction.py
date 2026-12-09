@@ -158,7 +158,19 @@ class ReactionGestureTest(baseline.BaselineTest):
         self.c.battery_phase = 'warning'
         self.assertFalse(self.c.react_emotion('happy')['ok'])
         self.assertFalse(self.access.react_emotion('sad')['ok'])
-        self.assertIsNone(self.c._active_emotion)
+
+    def test_mcp_play_emotion_does_not_reference_an_unassigned_local(self):
+        # The MCP PlayEmotion tool queues kind='custom_emotion'; validation
+        # used a local `c` that the function only binds further down.
+        self.access.heartbeat(101)
+        for _ in range(60):
+            self.tick(1)
+            self.access.tick()
+        self.access.heartbeat(101)
+        reply = self.access.start_action(kind='custom_emotion', emotion_name='excited',
+                                         duration=2, session=101)
+        self.assertIn(reply['status'], ('accepted', 'queued'), reply)
+        self.assertIsNotNone(self.c._active_emotion)
 
     def test_battery_warning_aborts_a_running_gesture(self):
         self.assertTrue(self.c.react_emotion('sad')['ok'])

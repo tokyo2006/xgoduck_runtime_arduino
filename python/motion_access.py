@@ -675,10 +675,10 @@ class MotionAccess:
                 duration = .4
                 payload.update(head=[0.] * 4, mouth=0.)
             elif kind == 'custom_emotion':
-                em_spec = c.custom_emotions.get(values.get('emotion_name'))
+                em_spec = self.controller.custom_emotions.get(values.get('emotion_name'))
                 if em_spec.has_fall_stages:
                     raise ValueError('装死表情请在网页控制页手动触发。')
-                if getattr(c, 'roller_mode', False) is True:
+                if getattr(self.controller, 'roller_mode', False) is True:
                     raise ValueError('情绪表情需要普通行走模式，请先关闭滑行模式。')
                 payload.update(emotion_name=em_spec.name, emotion_fingerprint=em_spec.fingerprint,
                                emotion_sit=bool(em_spec.sit), emotion_spec=em_spec)
