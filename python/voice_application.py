@@ -92,6 +92,7 @@ def application_type(base, runtime):
         def _on_incoming_json(self, data):
             emotion = reaction_emotion_from_message(data)
             if emotion is not None:
+                print(f'[emotion] llm -> {emotion}', flush=True)
                 runtime.react_emotion(emotion)
             if data.get('type') == 'stt' and data.get('text'):
                 self.duck_sounds.cancel('new user speech')

@@ -90,6 +90,7 @@ REACTION_EMOTIONS = {
     'confident': 'defiant',
     'silly': 'mock', 'winking': 'mock',
     'loving': 'yes', 'kissy': 'yes', 'embarrassed': 'yes',
+    'relaxed': 'yes',
 }
 IMU_CALIBRATION_SETTLE_S = .5
 IMU_CALIBRATION_MAX_RETRIES = 10
@@ -2846,19 +2847,24 @@ class Controller:
         """One silent head gesture for the reply emotion the server reported."""
         name = REACTION_EMOTIONS.get(emotion) if isinstance(emotion, str) else None
         if name is None:
+            print(f'[custom-emotions] reaction skipped: {emotion!r} (unmapped)', flush=True)
             return {'ok': False, 'reason': 'unmapped emotion'}
         with self.lock:
             now = time.monotonic()
             if self.battery_phase != 'normal':
+                print(f'[custom-emotions] reaction skipped: {emotion} (low battery)', flush=True)
                 return {'ok': False, 'reason': 'low battery'}
             if self._active_emotion is not None:
+                print(f'[custom-emotions] reaction skipped: {emotion} (emotion active)', flush=True)
                 return {'ok': False, 'reason': 'emotion active'}
             last = self._last_reaction_at
             if last is not None and now - last < REACTION_COOLDOWN_S:
+                print(f'[custom-emotions] reaction skipped: {emotion} (cooldown)', flush=True)
                 return {'ok': False, 'reason': 'cooldown'}
             try:
                 reply = self.start_custom_emotion(name, silent=True)
             except ValueError as exc:
+                print(f'[custom-emotions] reaction skipped: {emotion} ({exc})', flush=True)
                 return {'ok': False, 'reason': str(exc)}
             self._last_reaction_at = now
             print(f'[custom-emotions] reaction {emotion} -> {name}', flush=True)

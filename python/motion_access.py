@@ -506,6 +506,7 @@ class MotionAccess:
         """Server reply emotion -> one silent gesture; never preempts motion."""
         with self.lock:
             if self._action_running() or self.pending:
+                print(f'[custom-emotions] reaction skipped: {emotion} (action busy)', flush=True)
                 return {'ok': False, 'reason': 'motion action active'}
             c = self.controller
             if c.mode not in ('policy', 'shadow'):
