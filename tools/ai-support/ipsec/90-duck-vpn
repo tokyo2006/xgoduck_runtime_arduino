@@ -1,0 +1,15 @@
+#!/bin/sh
+# NetworkManager dispatcher: align the IPSec tunnel with the current SSID.
+# Runs as root; the real work continues in the background because dispatcher
+# scripts must return quickly.
+IFACE="$1"
+ACTION="$2"
+
+[ "$IFACE" = "wlan0" ] || exit 0
+case "$ACTION" in
+    up|dhcp4-change|down|pre-down) ;;
+    *) exit 0 ;;
+esac
+
+setsid /usr/local/lib/xgoduck-ai-support/vpn_guard.sh "$ACTION" \
+    </dev/null >>/var/log/duck-vpn.log 2>&1 &
