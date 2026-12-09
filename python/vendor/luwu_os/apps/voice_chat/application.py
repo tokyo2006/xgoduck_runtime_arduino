@@ -998,7 +998,10 @@ class Application:
             # 只清未解码的 opus 残留, 保留刚入队的提示音 (send.wav 等)
             self.audio.clear_play_queue(clear_pcm=False,
                                         reset_aec=not self.audio.aec_enabled)
-            if self.state in (DeviceState.IDLE, DeviceState.LISTENING):
+            # CONNECTING 也要切：提醒/来电的服务端直接播报，tts start 往往比
+            # _connect_chat 的 LISTENING 更早到达，否则音频会被 _on_incoming_audio 丢弃。
+            if self.state in (DeviceState.IDLE, DeviceState.LISTENING,
+                              DeviceState.CONNECTING):
                 self._set_state(DeviceState.SPEAKING)
             elif self.state == DeviceState.SPEAKING:
                 self._cancel_speaking_timeout()
