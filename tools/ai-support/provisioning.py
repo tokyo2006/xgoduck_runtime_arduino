@@ -199,7 +199,10 @@ class Wifi:
             args = ['nmcli', 'connection', 'add', 'type', 'wifi', 'ifname', self.interface,
                     'con-name', name, 'connection.uuid', candidate, 'ssid', ssid,
                     'connection.autoconnect', 'yes', 'connection.autoconnect-priority', '20',
-                    '802-11-wireless.cloned-mac-address', 'permanent']
+                    '802-11-wireless.cloned-mac-address', 'permanent',
+                    # Do not let NetworkManager treat a not-yet-visible SSID as
+                    # hidden and scan for it for 20 seconds.
+                    '802-11-wireless.hidden', 'no']
             if password:
                 args += ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', password]
             success = False
