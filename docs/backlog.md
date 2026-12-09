@@ -52,6 +52,27 @@
   - 可评估 Qwen2.5-VL-3B int4（约 2GB），接受 3~8 秒延迟换离线可用。
   - 前提：确认「原图不上云」这条红线不变。
 
+- [ ] **双唤醒词同时生效（小鸭小鸭 + Hey Ducky）**（2026-12-10 记）
+  - 现状：`voice_config.wake_profile()` 一次只加载一个模型。`feat/hey-ducky-wake`
+    加了 `wake_word: auto/cn/en` 开关（`en` = Hey Ducky，仍走纯 C NEON），
+    但两个词只能二选一。
+  - 做法：`WakeWordManager` 前端只算一次（`mel_full`/`embed_window`），额外加载
+    `hey_ducky_int8.bin` 的分类器，只对同一份 embedding 调 `classify()`；两个分数
+    取最大并记住命中的模型；`wake_word` 加 `both`；阈值按模型可配。
+  - 代价：每窗口多 2~6ms 分类 + 约 250KB 权重；误唤醒率可能略升。
+  - 风险：两个模型必须共用同一个 frontend（现在都是 `default_frontend_path()`，
+    但没验证过 embedding 互通）；不通就退化成两个引擎各算前端（那才是翻倍）。
+  - 验证：`[WakeWord]` 诊断里 `backend=wake_neon` 不变、`overflows=0`、
+    `inference_ms` 不显著上涨；安静环境 1m 两词各自 ≥90% 一次命中，误唤醒 <1 次/小时。
+  - 前置：先在板子上跑通 `wake_word=en` 单模型（确认 NEON 仍被选中）。
+
+- [ ] **单词唤醒 "Ducky"（需重训模型）**（2026-12-10 记）
+  - 现有模型是三音节 `Hey Ducky`，单独说 "Ducky" 大概率不触发。
+  - 训练管线是 openWakeWord 式（mel `melspectrogram.onnx` + `embedding_model.onnx`
+    + 分类器），Mac 上可跑；难点在中文正样本合成、前端一致性、以及 NEON 的
+    `<stem>_int8.bin` 转换工具不在仓库里。
+  - 只有"必须单说一个词"时才做；否则用上面那条双唤醒词即可。
+
 - [ ] **周期提醒跨天实测**
   - 每天/每周/每月规则只有单元测试，没有跨天验证。
 
