@@ -250,7 +250,7 @@
     "python/vendor/microduck_voice/NOTICE.md": "8b600d72ccaca4acf005e07394aff20e736f44f3eea55299b93bb6f766163f96",
     "python/vendor/microduck_voice/__init__.py": "59e18e22c2c5da037ff0d2a8d06468c8f48dc514433fc67a23c117232465292c",
     "python/voice_application.py": "2087faa0a947d67fe9d605974c471c2c0a96625ccfd3e5a953192f864e27a790",
-    "python/voice_config.py": "fa3b128c03c7b354a2739b2137fe22bdb1878f1d40ded0cff27d621a49f8d511",
+    "python/voice_config.py": "ba48ae60e44f8165e3f595cdd44c327676324276de6fbb9631a07e52a87f4c9b",
     "python/voice_media.py": "b10664085786906c2e043e8fde76f4a25c93efe94c6113dac8722a248cdd69c7",
     "python/voice_process.py": "0bb92b971ad14c85448c01afb3d27195855dd5a290f64dc18c6715b598e97836",
     "python/voice_supervisor.py": "49d84b4dd252756591e2809b8087f471d58061e06e679a89836181269135dd20",
@@ -1028,5 +1028,16 @@
       ]
     },
     "preserved_semantics_note": "These files are no longer byte-identical to upstream; their hashes are pinned after the intentional fork change."
+  },
+  "wake_word_overlay": {
+    "date": "2026-12-09",
+    "scope": "唤醒词可选 'Hey Ducky'（保持纯 C NEON）；默认 auto 不改变现有板子",
+    "files": [
+      "python/voice_config.py"
+    ],
+    "previous_sha256": {
+      "python/voice_config.py": "fa3b128c03c7b354a2739b2137fe22bdb1878f1d40ded0cff27d621a49f8d511"
+    },
+    "note": "wake_profile() 先看 wake_word 字段（auto/cn/en），auto 时沿用 region+language 推断。"
   }
 }
