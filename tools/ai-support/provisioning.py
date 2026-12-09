@@ -112,11 +112,13 @@ def wifi_device_status(interface='wlan0'):
     return status
 
 
-async def run_command(args, timeout=10, *, locale='C'):
+async def run_command(args, timeout=10, *, locale='C', merge_stderr=False):
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env=dict(os.environ, LC_ALL=locale, LANG=locale))
+            stderr=(asyncio.subprocess.STDOUT if merge_stderr
+                    else asyncio.subprocess.DEVNULL),
+            env=dict(os.environ, LC_ALL=locale, LANG=locale))
         output, _ = await asyncio.wait_for(proc.communicate(), timeout)
         return proc.returncode, output.decode('utf-8', errors='replace')
     except (OSError, asyncio.TimeoutError):
@@ -180,6 +182,19 @@ class Wifi:
             strongest[parts[0]] = max(signal, strongest.get(parts[0], -127))
         return sorted(strongest.items(), key=lambda item: item[1], reverse=True)
 
+    async def _seen_signal(self, ssid):
+        """Signal of ssid in the cached scan, or None when no AP advertises it."""
+        rc, out = await self.run(['nmcli', '-t', '-f', 'SSID,SIGNAL', 'device', 'wifi',
+                                  'list', 'ifname', self.interface], timeout=4,
+                                 locale=NMCLI_SSID_LOCALE)
+        if rc:
+            return None
+        for line in out.splitlines():
+            parts = split_nmcli(line)
+            if len(parts) == 2 and parts[0] == ssid and parts[1].isdigit():
+                return int(parts[1]) - 100
+        return None
+
     async def connect(self, ssid, password):
         if not 1 <= len(ssid.encode('utf-8')) <= 32 or '\0' in ssid:
             return False
@@ -189,6 +204,13 @@ class Wifi:
         # Never delete the user's working profile before a new network succeeds.
         async with self.lock:
             before = await self.status()
+            seen = await self._seen_signal(ssid)
+            if seen is None:
+                print(f'[blufi] connect {ssid!r}: not advertised by any access point; '
+                      'the phone hotspot stops broadcasting once its settings page '
+                      'is left', flush=True)
+            else:
+                print(f'[blufi] connect {ssid!r}: visible at {seen} dBm', flush=True)
             name = 'xgoduck-' + hashlib.sha256(ssid.encode()).hexdigest()[:12]
             rc, profiles = await self.run(['nmcli', '-t', '-f', 'UUID,NAME', 'connection', 'show'], timeout=3)
             old_profiles = [parts[0] for line in profiles.splitlines()
@@ -211,10 +233,15 @@ class Wifi:
                     await self.run(['nmcli', 'radio', 'wifi', 'on'], timeout=2)
                     rc, _ = await self.run(args, timeout=3)
                     if rc == 0:
-                        rc, _ = await self.run(['nmcli', '--wait', '20', 'connection', 'up',
-                                               'uuid', candidate, 'ifname', self.interface], timeout=21)
+                        rc, detail = await self.run(['nmcli', '--wait', '20', 'connection', 'up',
+                                               'uuid', candidate, 'ifname', self.interface],
+                                               timeout=21, merge_stderr=True)
                         after = await self.status()
                         success = rc == 0 and after['connected'] and after['connection_uuid'] == candidate
+                        if not success:
+                            reason = ' '.join(detail.split())[:180]
+                            print(f'[blufi] connect {ssid!r} failed: '
+                                  f'{reason or f"nmcli exit {rc}"}', flush=True)
             except asyncio.TimeoutError:
                 pass
             finally:

@@ -7,6 +7,9 @@
 # route claim 192.168.50.0/24.  That is why the home SSID is an exception.
 set -u
 
+# nmcli replaces non-ASCII SSID characters with '?' in the C locale.
+export LC_ALL=C.UTF-8 LANG=C.UTF-8
+
 HOME_SSID="Xiaomi_xinta"
 CONN="duck"
 IFACE="wlan0"
