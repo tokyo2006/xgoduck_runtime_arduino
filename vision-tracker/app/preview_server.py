@@ -19,8 +19,8 @@ class FrameHub:
         self._jpeg = None
         self._seq = 0
         self._status = {}
-        # remote control (voice/LLM): {"active": bool, "target": "person"|"ball"}
-        self._control = {"active": False, "target": None}
+        # remote control: active runs detection/preview, drive allows motion.
+        self._control = {"active": False, "target": None, "drive": False}
 
     def set_control(self, **changes):
         with self._lock:
@@ -133,11 +133,14 @@ def _make_handler(hub, faces=None, frame_url=None, camera_start_url=None, camera
             action = payload.get("action")
             target = payload.get("target")
             if action == "start":
-                if target not in (None, "person", "ball"):
+                if target not in (None, "person", "ball", "orange", "pumpkin"):
                     target = None
-                state = hub.set_control(active=True, target=target)
+                changes = {"active": True, "target": target}
+                if "drive" in payload:
+                    changes["drive"] = payload["drive"] is True
+                state = hub.set_control(**changes)
             elif action == "stop":
-                state = hub.set_control(active=False)
+                state = hub.set_control(active=False, drive=False)
             elif action == "status":
                 state = hub.get_control()
             else:

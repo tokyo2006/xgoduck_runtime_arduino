@@ -18,4 +18,4 @@ COPY config.yaml .
 COPY models ./models
 
 EXPOSE 8099
-CMD ["python", "-m", "app.main", "--config", "config.yaml", "--serve", "--port", "8099"]
+CMD ["python", "-m", "app.main", "--config", "config.yaml", "--serve", "--port", "8099", "--drive"]

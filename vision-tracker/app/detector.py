@@ -9,6 +9,7 @@ except ImportError:  # tests can run without OpenCV
 # COCO class ids we care about
 COCO_PERSON = 0
 COCO_SPORTS_BALL = 32
+COCO_ORANGE = 49
 
 
 class YoloDetector:

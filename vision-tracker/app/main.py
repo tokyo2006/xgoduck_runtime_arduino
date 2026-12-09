@@ -14,12 +14,13 @@ import cv2
 import yaml
 
 from .controller import Command, Limits, Servo
-from .detector import COCO_PERSON, COCO_SPORTS_BALL, YoloDetector
+from .detector import COCO_ORANGE, COCO_PERSON, COCO_SPORTS_BALL, YoloDetector
 from .source import (CockpitDriver, FakeDriver, FramePollSource, Light, MjpegSource,
                      TofPoller, TofReader, Twist, tof_payload)
 from .tracker import Detection, IouTracker
 
-CLASS_IDS = {"person": COCO_PERSON, "ball": COCO_SPORTS_BALL}
+CLASS_IDS = {"person": COCO_PERSON, "ball": COCO_SPORTS_BALL,
+             "orange": COCO_ORANGE, "pumpkin": COCO_ORANGE}
 
 
 def load_config(path):
@@ -62,6 +63,7 @@ def main(argv=None):
     class_id = CLASS_IDS[target_name]
 
     detector = YoloDetector(args.model, imgsz=tracking.get("detect_imgsz", 480),
+                            score_threshold=float(tracking.get("score_threshold", 0.35)),
                             num_threads=tracking.get("detect_threads", 2))
     tracker = IouTracker()
     servo = Servo(Limits(
@@ -140,19 +142,25 @@ def main(argv=None):
             stream_url=cfg["board"].get("stream_url"),
         ).start()
         print(f"[track] preview: http://<this-host>:{args.port}/", flush=True)
+    was_sending = False
     try:
         while running:
             if args.seconds and time.monotonic() - started_at >= args.seconds:
                 break
             started = time.monotonic()
+            sending = False
             if preview is not None:
                 control = preview.hub.get_control()
                 if control.get("target"):
                     target_name = control["target"]
                     class_id = CLASS_IDS[target_name]
                 driving = bool(control.get("active"))
+                # active=true runs detection/preview; drive=true is a second,
+                # explicit gate before any cockpit command leaves the box.
+                sending = driving and bool(control.get("drive"))
             else:
                 driving = True
+                sending = not (args.dry_run or not args.drive)
             if not driving:
                 if not paused:
                     driver.stop()
@@ -205,11 +213,14 @@ def main(argv=None):
                 bbox = None
 
             cmd: Command = servo.step(bbox, tof_mm, period)
-            if driving:
+            if sending:
                 # 先补一次租约，再发本帧速度；检测慢的时候也不会让板端超时归零
                 if hasattr(driver, 'keepalive'):
                     driver.keepalive()
                 driver.drive(Twist(cmd.forward, cmd.lateral, cmd.yaw))
+            elif was_sending:
+                driver.stop()
+            was_sending = sending
 
             if args.preview or args.record or args.serve:
                 from . import overlay

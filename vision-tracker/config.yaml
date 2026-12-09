@@ -20,8 +20,9 @@ faces:
   margin: 0.06           # 最佳与第二名的最小差值，避免两人相近时误判
 
 tracking:
-  target: person          # person | ball  (COCO class names)
+  target: pumpkin         # person | ball | orange | pumpkin
   detect_every: 3         # run the detector every N frames; tracker fills the gaps
+  score_threshold: 0.20   # YOLOv8n sees the pumpkin as "orange" at ~0.25
   detect_threads: 2       # N100: 2 threads = 63 ms/frame, 4 = 48 ms but starves ASR
   detect_imgsz: 480
   target_fps: 12
@@ -29,14 +30,14 @@ tracking:
   yaw_gain: 1.0
   yaw_deadband: 0.10      # normalized |cx-0.5| below this -> no turn
   max_yaw: 0.35            # rad/s, board limit is 1.0
-  approach_below: 0.22    # bbox height ratio below this -> walk forward
-  retreat_above: 0.75     # bbox height ratio above this -> back off
-  forward_speed: 0.08     # m/s, board limit is 0.15
+  approach_below: 0.45    # bbox height ratio below this -> walk forward
+  retreat_above: 0.85     # bbox height ratio above this -> back off
+  forward_speed: 0.06     # m/s, board limit is 0.15
   back_speed: 0.00
   search_yaw: 0.25        # rad/s spin when the target is lost
   lost_grace_s: 1.5       # keep the last command this long before searching
-  min_tof_mm: 350         # never walk forward closer than this
-  stop_tof_mm: 250        # back off below this
+  min_tof_mm: 200         # never walk forward closer than this
+  stop_tof_mm: 120        # back off below this
   light_when_lost: true
 
 driver:
