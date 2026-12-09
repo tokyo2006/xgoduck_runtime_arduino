@@ -1,15 +1,21 @@
 #!/bin/sh
 # NetworkManager dispatcher: align the IPSec tunnel with the current SSID.
-# Runs as root; the real work continues in the background because dispatcher
-# scripts must return quickly.
+#
+# Only activation events are handled.  Interface teardown is ignored on
+# purpose: during a Wi-Fi switch NetworkManager may emit the old connection's
+# "down" after the new connection's "up", which would leave the tunnel down on
+# a network that needs it.  The next activation always re-evaluates the SSID.
 IFACE="$1"
 ACTION="$2"
 
 [ "$IFACE" = "wlan0" ] || exit 0
 case "$ACTION" in
-    up|dhcp4-change|down|pre-down) ;;
+    up|dhcp4-change) ;;
     *) exit 0 ;;
 esac
 
-setsid /usr/local/lib/xgoduck-ai-support/vpn_guard.sh "$ACTION" \
+# Dispatcher scripts must return quickly, and switches emit several events;
+# the lock keeps the runs serial so the last one wins.
+setsid flock -w 120 /run/duck-vpn.lock \
+    /usr/local/lib/xgoduck-ai-support/vpn_guard.sh "$ACTION" \
     </dev/null >>/var/log/duck-vpn.log 2>&1 &

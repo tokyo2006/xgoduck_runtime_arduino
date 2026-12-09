@@ -21,11 +21,11 @@ log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >>"$LOG" 2>/dev/null; }
 
 current_ssid() {
     local s
-    s=$(nmcli -t -f GENERAL.CONNECTION device show "$IFACE" 2>/dev/null |
-        sed 's/^GENERAL\.CONNECTION://')
-    if [ -z "$s" ]; then
-        s=$(nmcli -t -f ACTIVE,SSID device wifi 2>/dev/null |
-            awk -F: '$1=="yes"{print $2; exit}')
+    # GENERAL.CONNECTION is the profile name (xgoduck-XXXX), not the SSID.
+    s=$(nmcli -t -f ACTIVE,SSID device wifi 2>/dev/null |
+        awk -F: '$1=="yes"{print substr($0, index($0, ":") + 1); exit}')
+    if [ -z "$s" ] && command -v iwgetid >/dev/null 2>&1; then
+        s=$(iwgetid -r 2>/dev/null)
     fi
     printf '%s' "$s"
 }
@@ -58,6 +58,25 @@ drop_snat() {
     done
 }
 
+# Log what the tunnel can actually reach: the host path and the path the
+# voice container uses (Docker SNAT plus the tunnel source address).
+probe() {
+    local server="${REMOTE_SUBNET%.0/24}.189" cid
+    ping -c 3 -W 2 "$server" >/dev/null 2>&1 &&
+        log "probe ping $server ok" || log "probe ping $server fail"
+    timeout 5 bash -c "</dev/tcp/$server/1883" 2>/dev/null &&
+        log "probe mqtt $server ok" || log "probe mqtt $server fail"
+    cid=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -m1 xgoduck || true)
+    [ -n "$cid" ] || return 0
+    if docker exec "$cid" python3 -c \
+            "import socket; socket.create_connection(('$server', 1883), 5).close()" \
+            >/dev/null 2>&1; then
+        log "probe container mqtt ok"
+    else
+        log "probe container mqtt fail"
+    fi
+}
+
 tunnel_up() {
     if "$IPSEC" status "$CONN" 2>/dev/null | grep -q ESTABLISHED; then
         add_snat "$(virtual_ip)"
@@ -73,6 +92,7 @@ tunnel_up() {
     if [ -n "$vip" ]; then
         add_snat "$vip"
         log "tunnel established, virtual ip $vip"
+        probe
         return 0
     fi
     log "tunnel did not come up"
