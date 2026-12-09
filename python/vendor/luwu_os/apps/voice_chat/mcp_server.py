@@ -258,6 +258,9 @@ class McpServer:
             return self.self_provider.mcp_reboot()
         if name == "self.set_aec":
             return self.self_provider.mcp_set_aec(arguments.get("enable", 0))
+        if name == "self.remote_wakeup":
+            # 网关主动下发（提醒/来电）；刻意不加入 tools/list，避免模型唤醒自己。
+            return self.self_provider.mcp_remote_wakeup(arguments)
         if name == "self.screen.get_info":
             return self.self_provider.mcp_screen_get_info()
         if name == "self.camera.set_light":
