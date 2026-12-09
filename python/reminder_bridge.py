@@ -59,10 +59,11 @@ async def wait_for_speech(app, timeout: float = 25.0) -> bool:
 
 
 async def announce(app, text: str, timeout: float = 25.0) -> bool:
-    """打断 + 播报 + 说完；返回是否真的出声，用于 ACK 时机。"""
+    """打断 + 播报 + 说完。ACK 由服务端在台词交给 TTS 后完成，这里只报是否起来。"""
     if not await notify_reminder(app, text):
         return False
-    return await wait_for_speech(app, timeout)
+    await wait_for_speech(app, timeout)
+    return True
 
 
 def reminder_id(reason: str) -> str:

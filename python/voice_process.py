@@ -593,16 +593,6 @@ class Runtime:
                         print('[reminder] notify error:', type(exc).__name__, exc, flush=True)
                         spoken = False
                     print('[reminder] notify ->', spoken, flush=True)
-                    if not spoken:
-                        continue
-                    body = json.dumps({'id': item.get('id')}).encode()
-                    req = urllib.request.Request(
-                        f'{base}/api/reminders/ack', data=body,
-                        headers={'Content-Type': 'application/json'}, method='POST')
-                    try:
-                        urllib.request.urlopen(req, timeout=5).close()
-                    except Exception:
-                        pass
             except Exception as exc:
                 print('[reminder] poll error:', type(exc).__name__, exc, flush=True)
                 continue

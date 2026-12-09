@@ -609,10 +609,12 @@ class Application:
         return {'status': 'ok', 'message': '提醒播报已排队'}
 
     async def _announce_reminder_task(self, reason: str):
-        from reminder_bridge import acknowledge, announce, reminder_id
-        spoken = await announce(self, reason)
-        if spoken:
-            await acknowledge(self, reminder_id(reason))
+        # 确认由服务端在把台词交给 TTS 后完成，板端只负责打断并播报。
+        from reminder_bridge import announce
+        try:
+            print('[reminder] announce ->', await announce(self, reason), flush=True)
+        except Exception as exc:
+            print('[reminder] announce failed:', type(exc).__name__, exc, flush=True)
 
     def _back_to_idle(self):
         if self._closing:
