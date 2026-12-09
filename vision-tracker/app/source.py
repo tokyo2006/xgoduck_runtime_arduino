@@ -165,22 +165,29 @@ class CockpitDriver:
         self._begun = False
         self.session = requests.Session()
         self.session.headers.update({"X-Duck-Cockpit": "1"})
+        # Vision runs at a few fps; the board's cockpit lease is 0.4 s. A
+        # background sender keeps the lease alive between frames so slow
+        # detection never turns into stop-start walking.
+        self._send_lock = threading.Lock()
+        self._keepalive_stop = threading.Event()
+        self._keepalive_thread = None
 
     def _next_seq(self):
         self._sequence += 1
         return self._sequence
 
     def _post(self, kind, twist=None):
-        body = {"controller_id": self.controller_id,
-                "sequence": self._next_seq(), "kind": kind}
-        if twist is not None:
-            body["twist"] = twist
-        resp = self.session.post(self.motion_url, json=body, timeout=self.timeout)
-        if resp.status_code == 403:
-            raise PermissionError("board rejected the cockpit request (origin/header)")
-        if resp.status_code != 200:
-            raise RuntimeError(f"motion {kind} failed: {resp.status_code} {resp.text[:120]}")
-        return resp.json()
+        with self._send_lock:
+            body = {"controller_id": self.controller_id,
+                    "sequence": self._next_seq(), "kind": kind}
+            if twist is not None:
+                body["twist"] = twist
+            resp = self.session.post(self.motion_url, json=body, timeout=self.timeout)
+            if resp.status_code == 403:
+                raise PermissionError("board rejected the cockpit request (origin/header)")
+            if resp.status_code != 200:
+                raise RuntimeError(f"motion {kind} failed: {resp.status_code} {resp.text[:120]}")
+            return resp.json()
 
     # 板端 cockpit 摇杆上限（walk 模式）：vx, vy, wz
     LIMITS = (0.15, 0.3, 1.0)
@@ -202,8 +209,29 @@ class CockpitDriver:
             except Exception:
                 pass
         self._begun = True
+        self._start_keepalive()
         # 板端要求 begin 也带完整 twist，否则返回 400 Cockpit joystick input exceeds bounds
         return self._post("begin", [0.0, 0.0, 0.0])
+
+    def _start_keepalive(self):
+        if self._keepalive_thread is not None and self._keepalive_thread.is_alive():
+            return
+        self._keepalive_stop.clear()
+        self._keepalive_thread = threading.Thread(
+            target=self._keepalive_loop, name='cockpit-keepalive', daemon=True)
+        self._keepalive_thread.start()
+
+    def _keepalive_loop(self):
+        while not self._keepalive_stop.wait(0.2):
+            if not self._begun:
+                continue
+            payload = getattr(self, '_last_payload', None)
+            if payload is None:
+                continue
+            try:
+                self._post("drive", payload)
+            except Exception:
+                pass
 
     def drive(self, twist):
         values = (twist.forward, twist.lateral, twist.yaw)
@@ -239,6 +267,7 @@ class CockpitDriver:
             pass
 
     def release(self):
+        self._keepalive_stop.set()
         if not self._begun:
             return {"ok": True}
         self._begun = False
@@ -248,6 +277,7 @@ class CockpitDriver:
             return {"ok": False}
 
     def stop(self):
+        self._keepalive_stop.set()
         self._begun = False
         try:
             return self._post("stop")

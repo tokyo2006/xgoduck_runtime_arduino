@@ -21,7 +21,7 @@ faces:
 
 tracking:
   target: pumpkin         # person | ball | orange | pumpkin
-  detect_every: 3         # run the detector every N frames; tracker fills the gaps
+  detect_every: 2         # run the detector every N frames; tracker fills the gaps
   score_threshold: 0.20   # YOLOv8n sees the pumpkin as "orange" at ~0.25
   detect_threads: 2       # N100: 2 threads = 63 ms/frame, 4 = 48 ms but starves ASR
   detect_imgsz: 480
