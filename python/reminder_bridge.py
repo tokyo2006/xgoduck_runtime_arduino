@@ -4,7 +4,9 @@
 `vendor/luwu_os/apps/voice_chat/application.py` 时，补丁只需三条线重新贴回。
 """
 import asyncio
+import json
 import time
+import urllib.request
 
 IDLE = 'idle'
 LISTENING = 'listening'
@@ -61,3 +63,28 @@ async def announce(app, text: str, timeout: float = 25.0) -> bool:
     if not await notify_reminder(app, text):
         return False
     return await wait_for_speech(app, timeout)
+
+
+def reminder_id(reason: str) -> str:
+    """从 `[reminder] <id> <text>` 里取 id。"""
+    body = str(reason or "").replace("[reminder]", "", 1).strip()
+    return body.split(" ", 1)[0] if body else ""
+
+
+async def acknowledge(app, rid: str, timeout: float = 5.0) -> bool:
+    """播报成功后告诉服务端；推送路径没有轮询循环替它 ACK。"""
+    if not rid:
+        return False
+    config = getattr(app, "config", {}) or {}
+    base = str(config.get("reminder_url") or "http://192.168.50.189:8003").rstrip("/")
+    payload = json.dumps({"id": rid}).encode()
+    request = urllib.request.Request(
+        base + "/api/reminders/ack", data=payload,
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        await asyncio.to_thread(lambda: urllib.request.urlopen(request, timeout=timeout).close())
+        print("[reminder] ack", rid, flush=True)
+        return True
+    except Exception as exc:
+        print("[reminder] ack failed:", type(exc).__name__, exc, flush=True)
+        return False

@@ -495,7 +495,10 @@ class Application:
         if frames is not None and (not await cue_ready or self._wake_buffer is not frames):
             return
 
-        if wake_word and self.config.get("send_wake_word_data", False):
+        # 提醒/来电的文本必须上报（服务端靠它决定播什么），普通唤醒词仍按配置不上报。
+        sends_text = (self.config.get("send_wake_word_data", False)
+                      or (wake_word or "").startswith(("[reminder]", "[device_call]")))
+        if wake_word and sends_text:
             # 同 Omni CONFIG_SEND_WAKE_WORD_DATA: 关闭时不上报唤醒词,
             # 直接进倾听 (服务端不回开场问候)
             await protocol.send_wake_word_detected(wake_word)
@@ -606,8 +609,10 @@ class Application:
         return {'status': 'ok', 'message': '提醒播报已排队'}
 
     async def _announce_reminder_task(self, reason: str):
-        from reminder_bridge import announce as _announce
-        await _announce(self, reason)
+        from reminder_bridge import acknowledge, announce, reminder_id
+        spoken = await announce(self, reason)
+        if spoken:
+            await acknowledge(self, reminder_id(reason))
 
     def _back_to_idle(self):
         if self._closing:

@@ -30,6 +30,11 @@ def push_client_id():
         return ''
 
 
+def reminder_base(config):
+    """提醒服务地址；轮询与 ACK 必须用同一个。"""
+    return str((config or {}).get('reminder_url') or 'http://192.168.50.189:8003').rstrip('/')
+
+
 def reminder_wake(item):
     """`[reminder] <id> <text>`: the server looks the spoken line up by id."""
     return f"[reminder] {item.get('id')} {item.get('text', '')}".strip()
@@ -423,6 +428,7 @@ class Runtime:
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
             provisioned_bound=self.onboarding.bound, **audio_options,
             send_wake_word_data=False, auto_start_chat=False, ambient_sound={'enabled': False},
+            reminder_url=reminder_base(cfg),
             audio=dict(output_sample_rate=16000, input_device=input_index, output_device=output_index,
                        input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=360, aec_ref_delay_ms=600),
             wakeword=dict(wakeword, interrupt_playback=True), wake_phrase=wake_phrase,
@@ -563,8 +569,7 @@ class Runtime:
                 app = self.app
                 if not device or app is None:
                     continue
-                base = str((self.config.get() or {}).get('reminder_url')
-                           or 'http://192.168.50.189:8003').rstrip('/')
+                base = reminder_base(self.config.get())
                 query = f'device_id={urllib.parse.quote(device)}'
                 client_id = push_client_id()
                 if client_id:

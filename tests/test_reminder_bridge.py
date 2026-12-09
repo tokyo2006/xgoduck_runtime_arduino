@@ -113,3 +113,34 @@ class WaitForSpeechTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AckTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reminder_id_is_parsed_from_the_reason(self):
+        self.assertEqual(reminder_bridge.reminder_id('[reminder] abc123 喝水'), 'abc123')
+        self.assertEqual(reminder_bridge.reminder_id('[reminder] abc123'), 'abc123')
+        self.assertEqual(reminder_bridge.reminder_id(''), '')
+
+    async def test_ack_posts_to_the_configured_reminder_url(self):
+        seen = {}
+
+        class FakeResponse:
+            def close(self):
+                pass
+
+        def fake_urlopen(request, timeout=None):
+            seen['url'] = request.full_url
+            seen['body'] = request.data
+            return FakeResponse()
+
+        app = FakeApp()
+        app.config = {'reminder_url': 'http://server:8003'}
+        original = reminder_bridge.urllib.request.urlopen
+        reminder_bridge.urllib.request.urlopen = fake_urlopen
+        try:
+            self.assertTrue(await reminder_bridge.acknowledge(app, 'abc123'))
+        finally:
+            reminder_bridge.urllib.request.urlopen = original
+
+        self.assertEqual(seen['url'], 'http://server:8003/api/reminders/ack')
+        self.assertIn(b'abc123', seen['body'])
