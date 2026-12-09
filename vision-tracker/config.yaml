@@ -30,14 +30,15 @@ tracking:
   yaw_gain: 1.0
   yaw_deadband: 0.10      # normalized |cx-0.5| below this -> no turn
   max_yaw: 0.35            # rad/s, board limit is 1.0
-  approach_below: 0.45    # bbox height ratio below this -> walk forward
-  retreat_above: 0.85     # bbox height ratio above this -> back off
+  approach_below: 0.65    # bbox height ratio below this -> walk forward
+  retreat_above: 0.95     # bbox height ratio above this -> stop (never reverse)
   forward_speed: 0.06     # m/s, board limit is 0.15
   back_speed: 0.00
   search_yaw: 0.25        # rad/s spin when the target is lost
   lost_grace_s: 1.5       # keep the last command this long before searching
-  min_tof_mm: 200         # never walk forward closer than this
-  stop_tof_mm: 120        # back off below this
+  tof_engage_mm: 1000     # vision-only beyond 1 m; ToF takes over inside
+  min_tof_mm: 130         # inside 1 m ToF owns the final approach
+  stop_tof_mm: 100        # stop at ~10 cm from the target
   light_when_lost: true
 
 driver:

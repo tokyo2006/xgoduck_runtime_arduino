@@ -20,10 +20,10 @@ def test_deadband_suppresses_small_offsets():
     assert cmd.yaw == 0.0
 
 
-def test_large_box_backs_off():
+def test_large_box_stops_without_reversing():
     s = Servo()
     cmd = s.step((0.5, 0.5, 0.5, 0.70), tof_mm=2000, dt=0.1)
-    assert cmd.forward < 0
+    assert cmd.forward == 0
 
 
 def test_tof_blocks_forward_motion():
@@ -32,10 +32,23 @@ def test_tof_blocks_forward_motion():
     assert cmd.forward == 0
 
 
-def test_tof_close_range_reverses():
+def test_tof_close_range_stops_without_reversing():
     s = Servo(Limits(min_tof_mm=350, stop_tof_mm=250, max_forward_delta=1.0))
     cmd = s.step((0.5, 0.5, 0.1, 0.10), tof_mm=200, dt=0.1)
-    assert cmd.forward < 0
+    assert cmd.forward == 0
+
+
+def test_tof_inside_engage_range_overrides_a_large_box():
+    s = Servo(Limits(tof_engage_mm=1000, min_tof_mm=130,
+                     approach_below=0.65, max_forward_delta=1.0))
+    cmd = s.step((0.5, 0.5, 0.9, 0.90), tof_mm=800, dt=0.1)
+    assert cmd.forward > 0          # ToF owns the approach once it sees the target
+
+
+def test_tof_beyond_engage_range_is_ignored():
+    s = Servo(Limits(tof_engage_mm=1000, approach_below=0.65))
+    cmd = s.step((0.5, 0.5, 0.3, 0.70), tof_mm=1500, dt=0.1)
+    assert cmd.forward == 0         # vision says stop; far ToF does not override
 
 
 def test_lost_target_searches_after_grace():

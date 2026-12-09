@@ -197,11 +197,13 @@ def main(argv=None):
             tof_snapshot = tof.current()
             tof_mm = None
             if tof_snapshot:
-                for key in ("center_mm", "min_mm"):
-                    value = tof_snapshot.get(key)
-                    if isinstance(value, (int, float)) and value > 0:
-                        tof_mm = float(value)
-                        break
+                # Only the centre zone is the target's range. The grid's min
+                # value is usually the floor/table edge and made the duck
+                # think the pumpkin was 0.5 m away. Above 1 m the camera drives.
+                value = tof_snapshot.get("center_mm")
+                if (isinstance(value, (int, float)) and value > 0
+                        and value <= tracking.get("tof_engage_mm", 1000)):
+                    tof_mm = float(value)
 
             track = pick_target(tracks, class_id)
             h, w = frame.shape[:2]

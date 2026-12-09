@@ -20,6 +20,9 @@ class Limits:
     lost_grace_s: float = 1.5
     min_tof_mm: float = 350
     stop_tof_mm: float = 250
+    # Vision drives the approach beyond this range; the ToF only takes over
+    # once it can actually see the target (<= 1 m by default).
+    tof_engage_mm: float = 1000.0
     max_forward_delta: float = 0.02   # m/s per control tick
 
 
@@ -75,20 +78,19 @@ class Servo:
             yaw = -yaw if offset > 0 else yaw   # target right -> turn right (negative yaw)
 
         forward = 0.0
-        if h < lim.approach_below:
+        tof_engaged = (tof_mm is not None and tof_mm <= lim.tof_engage_mm)
+        if tof_engaged:
+            # Inside the ToF's useful range the range finder owns the last
+            # approach: keep walking until the target is at the stop distance,
+            # regardless of how large the bounding box looks.
+            if tof_mm >= lim.min_tof_mm:
+                forward = lim.forward_speed
+            else:
+                forward = 0.0
+        elif h < lim.approach_below:
             forward = lim.forward_speed
-        elif h > lim.retreat_above:
-            forward = -lim.back_speed
-
-        # Range guard: the ToF is what actually stops the duck, camera size is a proxy.
-        # 双足后退很不稳，这里只减速/停车，绝不倒车。
-        if forward > 0 and tof_mm is not None:
-            if tof_mm < lim.stop_tof_mm:
-                forward = 0.0
-            elif tof_mm < lim.min_tof_mm:
-                forward = 0.0
-        if forward < 0:
-            forward = 0.0
+        # Never reverse: a biped backing up is unstable. A target closer than
+        # the stop distance simply stops the walk.
 
         return self._slew(Command(forward=forward, yaw=yaw))
 
