@@ -164,10 +164,11 @@ class Wifi:
     async def scan(self):
         async with self.lock:
             await self.run(['nmcli', 'radio', 'wifi', 'on'], timeout=2)
-            await self.run(['nmcli', 'device', 'wifi', 'rescan', 'ifname', self.interface], timeout=8)
+            # --rescan yes waits for a fresh scan. --rescan no returned only the
+            # cached/connected AP and hid the phone hotspot from the client.
             rc, out = await self.run(['nmcli', '-t', '-f', 'SSID,SIGNAL', 'device', 'wifi',
-                                      'list', 'ifname', self.interface, '--rescan', 'no'],
-                                     timeout=3, locale=NMCLI_SSID_LOCALE)
+                                      'list', 'ifname', self.interface, '--rescan', 'yes'],
+                                     timeout=20, locale=NMCLI_SSID_LOCALE)
         if rc:
             raise RuntimeError('Wi-Fi scan unavailable.')
         strongest = {}

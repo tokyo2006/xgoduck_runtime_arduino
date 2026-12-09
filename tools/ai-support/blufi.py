@@ -58,13 +58,12 @@ class Advertisement(ServiceInterface):
     def MaxInterval(self) -> 'u':
         return 40
 
-    @dbus_property(access=WRITE)
-    def TxPower(self) -> 'n':
-        return 0
-
-    @TxPower.setter
-    def TxPower(self, value: 'n'):
-        self.tx_power = value
+    @dbus_property(access=READ)
+    def IncludeTxPower(self) -> 'b':
+        # BlueZ's LEAdvertisement1 has no TxPower property; advertising the
+        # TX power uses this boolean instead. A TxPower property made BlueZ
+        # raise UnknownProperty and killed the advertisement.
+        return True
 
     @method()
     def Release(self):
