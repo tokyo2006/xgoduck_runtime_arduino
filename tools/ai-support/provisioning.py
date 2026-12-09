@@ -324,8 +324,10 @@ class Session:
 
     async def scan(self):
         self.emit('scanning', {})
+        print('[blufi] scan requested', flush=True)
         try:
             aps = await self.wifi.scan()
+            print(f'[blufi] scan -> {len(aps)} networks', flush=True)
             # A complete fragmented message must be contiguous. A status/ACK
             # in the middle would corrupt the native and Mini Program parser.
             async with self.send_lock:
@@ -337,25 +339,50 @@ class Session:
             await self.notify(DATA, WIFI_LIST)
             self.emit('scan_failed', {})
 
+    @staticmethod
+    def _wifi_state(connected, ipv4=None):
+        # The vendor client reads the first three bytes; our clients also read
+        # the optional four IPv4 bytes appended after them.
+        payload = bytes([1, 0 if connected else 1, 0])
+        if connected and isinstance(ipv4, str):
+            try:
+                parts = [int(part) for part in ipv4.split('.')]
+            except ValueError:
+                parts = []
+            if len(parts) == 4 and all(0 <= part <= 255 for part in parts):
+                payload += bytes(parts)
+        return payload
+
     async def status(self):
         state = await self.wifi.status()
         async with self.send_lock:
-            await self.notify_unlocked(DATA, WIFI_STATE, bytes([1, 0 if state['connected'] else 1, 0]))
+            await self.notify_unlocked(DATA, WIFI_STATE,
+                                       self._wifi_state(state['connected'], state.get('ipv4')))
             if state['connected']:
                 await self.notify_unlocked(DATA, CUSTOM, self.identity_payload)
 
     async def connect(self, ssid, password):
         self.emit('connecting', {})
+        print(f'[blufi] connect requested for {ssid!r}', flush=True)
         operation = asyncio.create_task(self.wifi.connect(ssid, password))
         try:
             done, _ = await asyncio.wait({operation}, timeout=self.connect_timeout)
             success = bool(operation.result()) if done else False
+            ipv4 = None
+            if success:
+                try:
+                    state = await self.wifi.status()
+                    ipv4 = state.get('ipv4') if state.get('connected') else None
+                except (OSError, RuntimeError):
+                    pass
+                print(f'[blufi] connect success ip={ipv4}', flush=True)
             # State and stable ID must reach the phone before unregistering GATT.
             for attempt in range(2):
                 if attempt:
                     await asyncio.sleep(.5)
                 async with self.send_lock:
-                    await self.notify_unlocked(DATA, WIFI_STATE, bytes([1, 0 if success else 1, 0]))
+                    await self.notify_unlocked(DATA, WIFI_STATE,
+                                               self._wifi_state(success, ipv4))
                     if success:
                         await asyncio.sleep(.1)
                         await self.notify_unlocked(DATA, CUSTOM, self.identity_payload)
