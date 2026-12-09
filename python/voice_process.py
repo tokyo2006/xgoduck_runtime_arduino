@@ -18,6 +18,22 @@ from voice_application import application_type
 from app_paths import DATA, PRIVATE, VENDOR, private_directory
 from voice_config import VoiceConfig, wake_profile
 from local_ipc import JsonServer, request
+
+
+def push_client_id():
+    """Saved MQTT client id; the server needs it to push reminders."""
+    try:
+        data = json.loads((PRIVATE / 'binding.json').read_text())
+        mqtt = data.get('mqtt') or {}
+        return str(mqtt.get('client_id') or '')
+    except Exception:
+        return ''
+
+
+def reminder_wake(item):
+    """`[reminder] <id> <text>`: the server looks the spoken line up by id."""
+    return f"[reminder] {item.get('id')} {item.get('text', '')}".strip()
+
 from audio_devices import CaptureGain, Volume, device_identity, prepare_capture, prepare_portaudio, select_audio, usb_audio_cards
 from onboarding import Onboarding, ota_url
 from speech_mouth import SpeechMouthPublisher
@@ -549,19 +565,25 @@ class Runtime:
                     continue
                 base = str((self.config.get() or {}).get('reminder_url')
                            or 'http://192.168.50.189:8003').rstrip('/')
+                query = f'device_id={urllib.parse.quote(device)}'
+                client_id = push_client_id()
+                if client_id:
+                    # 服务端拿到 MQTT 标识才能主动推送；轮询仍是兜底。
+                    query += f'&client_id={urllib.parse.quote(client_id)}'
                 with urllib.request.urlopen(
-                    f'{base}/api/reminders/due?device_id={urllib.parse.quote(device)}',
+                    f'{base}/api/reminders/due?{query}',
                     timeout=5,
                 ) as resp:
                     data = json.load(resp)
                 for item in data.get('reminders') or []:
                     print('[reminder] due', item.get('id'), item.get('text'),
                           'state=', getattr(app, 'state', '?'), flush=True)
+                    wake = reminder_wake(item)
                     future = asyncio.run_coroutine_threadsafe(
-                        app.notify(item.get('text', '')), self.loop
+                        app.announce_reminder(wake), self.loop
                     )
                     try:
-                        spoken = future.result(timeout=15)
+                        spoken = future.result(timeout=40)
                     except Exception as exc:
                         print('[reminder] notify error:', type(exc).__name__, exc, flush=True)
                         spoken = False

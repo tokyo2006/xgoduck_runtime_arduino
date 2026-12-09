@@ -10,6 +10,8 @@ from app_paths import DATA
 CONFIG_PATH = DATA / 'voice_config.json'
 WAKE_MODELS = Path(__file__).with_name('models')
 DEFAULTS = dict(enabled=True, language='cn', enable_wakeword=True, enable_aec=True,
+                # 'auto' 沿用 region/language 推断；'cn' 强制小鸭小鸭；'en' 强制 Hey Ducky。
+                wake_word='auto',
                 input_device=None, output_device=None,
                 voice_motion_enabled=False,  # Legacy setting kept for downgrade compatibility.
                 volume=60, enable_camera=True, ota_url='', camera_device=None, remote_motion_enabled=False,
@@ -19,9 +21,19 @@ DEFAULTS = dict(enabled=True, language='cn', enable_wakeword=True, enable_aec=Tr
 
 
 def wake_profile(config):
-    """Choose the phrase and detector settings for the same voice session."""
+    """Choose the phrase and detector settings for the same voice session.
+
+    `wake_word` pins the phrase ('cn' 小鸭小鸭 / 'en' Hey Ducky); 'auto' keeps the
+    old region+language inference.  Both models ship with an int8 companion, so
+    either choice keeps the pure-C NEON backend.
+    """
+    choice = config.get('wake_word') or 'auto'
     region = None if config.get('ota_url') else config.get('cloud_region')
-    if region == 'global':
+    if choice == 'en':
+        phrase, model = 'Hey Ducky', 'hey_ducky.onnx'
+    elif choice == 'cn':
+        phrase, model = '小鸭小鸭', 'xiaoya.onnx'
+    elif region == 'global':
         phrase, model = 'Hey Ducky', 'hey_ducky.onnx'
     elif region == 'cn' or config.get('language', 'cn') == 'cn':
         phrase, model = '小鸭小鸭', 'xiaoya.onnx'
@@ -66,6 +78,8 @@ class VoiceConfig:
                 raise ValueError(key + ' must be boolean')
             if key == 'language' and value not in ('cn', 'en'):
                 raise ValueError('language must be cn/en')
+            if key == 'wake_word' and value not in ('auto', 'cn', 'en'):
+                raise ValueError('wake_word must be auto/cn/en')
             if key == 'cloud_region' and value not in (None, 'cn', 'global'):
                 raise ValueError('cloud_region must be cn/global (or null before setup)')
             if key == 'input_auto_gain' and value is not None and not isinstance(value, bool):

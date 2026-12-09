@@ -586,6 +586,29 @@ class Application:
             await self.protocol.close_audio_channel()
         self._back_to_idle()
 
+    # --- 到点提醒（本地补丁，上游同步后需重新贴回；逻辑在 reminder_bridge.py）---
+    async def notify_reminder(self, text: str) -> bool:
+        """打断当前会话或播放，然后用 `[reminder]` 让服务端直接开口。"""
+        from reminder_bridge import notify_reminder as _notify_reminder
+        return await _notify_reminder(self, text)
+
+    async def announce_reminder(self, text: str, timeout: float = 25.0) -> bool:
+        """播报并等到真正说完，返回是否出声（决定板端何时 ACK）。"""
+        from reminder_bridge import announce as _announce
+        return await _announce(self, text, timeout)
+
+    def mcp_remote_wakeup(self, arguments):
+        """网关下发的远程唤醒；reason 形如 `[reminder] <id> <text>`。"""
+        reason = str((arguments or {}).get('reason') or '').strip()
+        if not reason:
+            raise ValueError('reason required')
+        self._spawn(self._announce_reminder_task(reason))
+        return {'status': 'ok', 'message': '提醒播报已排队'}
+
+    async def _announce_reminder_task(self, reason: str):
+        from reminder_bridge import announce as _announce
+        await _announce(self, reason)
+
     def _back_to_idle(self):
         if self._closing:
             return
