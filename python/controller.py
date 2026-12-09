@@ -78,6 +78,9 @@ PLAY_DEAD_SAGITTAL_JOINTS = tuple(MOTOR_IDS.index(i) for i in (12, 13, 14, 22, 2
 PLAY_DEAD_KNEES = tuple(MOTOR_IDS.index(i) for i in (13, 23))
 EMOTION_AUDIO_WAIT_S = 1.5
 REACTION_COOLDOWN_S = 5.0
+# Cosmetic gestures tolerate a short feedback/command hiccup instead of
+# aborting an 8 s clip on one stale servo frame.
+GESTURE_GRACE_S = 0.75
 # Server reply emotion (xiaozhi `llm.emotion`, from the reply's leading emoji)
 # -> bundled head-gesture emotion. Deliberately excludes seated/fall variants.
 REACTION_EMOTIONS = {
@@ -2355,10 +2358,14 @@ class Controller:
                                     and filt_latest['imu_fusion_ready']
                                     and now_latest - self.rx_time
                                     + elapsed_us(fb_latest.sample_us, fb_latest.imu_us) / 1e6 <= IMU_STALE_S)
-                if (em_now is None or em_now['instance_id'] != active_emotion_id
-                        or not self._emotion_runtime_ok_locked(
-                            now_latest, em_now, fb_latest, filt_latest, valid_latest,
-                            self.recovery.phase, self.mode)):
+                stale = (em_now is None or em_now['instance_id'] != active_emotion_id
+                         or not self._emotion_may_continue_locked(
+                             now_latest, em_now, fb_latest, filt_latest, valid_latest,
+                             self.recovery.phase, self.mode))
+                if stale:
+                    if em_now is not None:
+                        print(f"[custom-emotions] {em_now['spec'].name} stopped: "
+                              f"{em_now.get('stop_reason')}", flush=True)
                     self._stop_custom_emotion_locked()
                     self.policy_needs_reset = True
                     return
@@ -2666,45 +2673,75 @@ class Controller:
         return (self._emotion_upright_since is not None
                 and now - self._emotion_upright_since >= Recovery.STAND_SECONDS)
 
-    def _emotion_runtime_ok_locked(self, now, em, fb, filt, valid, phase, mode):
+    def _emotion_runtime_reason_locked(self, now, em, fb, filt, valid, phase, mode):
+        """Empty when the clip may keep running, otherwise a short reason."""
         spec = em['spec']
         silent = bool(em.get('silent'))
         if mode == 'shadow':
-            return fb is None or not fb.enabled
-        if mode != 'policy' or fb is None:
-            return False
+            return '' if (fb is None or not fb.enabled) else 'motors armed'
+        if mode != 'policy':
+            return f'mode {mode}'
+        if fb is None:
+            return 'no feedback'
         if not fb.enabled or self.arm_pending:
-            return False
+            return 'motors not enabled'
         if not self._command_link_ok_locked(fb):
-            return False
+            return f'command link age {fb.command_age_us}'
         required_mask = self._emotion_required_mask(spec, silent)
-        if self._motion_mask_locked(fb, now) & required_mask != required_mask:
-            return False
+        missing = required_mask & ~self._motion_mask_locked(fb, now)
+        if missing:
+            return 'missing joints ' + ','.join(str(MOTOR_IDS[i]) for i in range(len(MOTOR_IDS))
+                                                if missing & (1 << i))
         if phase != 'walk':
-            return False
+            return f'recovery {phase}'
         if self.battery_phase != 'normal':
-            return False
-        if self.kick_until or self.pick_active or self._roulade_on(now) or self.action_preparation:
-            return False
+            return f'battery {self.battery_phase}'
+        if self.action_preparation:
+            return 'action preparing'
+        if self.kick_until:
+            return 'kick'
+        if self.pick_active:
+            return 'pick'
+        if self._roulade_on(now):
+            return 'roulade'
         angle = self.recovery.status().get('angle_deg')
         if silent:
             # Silent gestures may run seated; start/stand transitions are not
             # allowed because the sit model owns the legs and head there.
             if self.sitstand_phase == 'stand':
-                return False
+                return 'standing up'
             limit = Recovery.FALL_DEG if self.sitstand_phase == 'sit' else Recovery.STAND_DEG
-            return not (isinstance(angle, (int, float)) and angle >= limit)
-        if spec.sit:
+        elif spec.sit:
             if self.sitstand_phase != 'sit':
-                return False
-            if isinstance(angle, (int, float)) and angle >= Recovery.FALL_DEG:
-                return False
+                return f'sitstand {self.sitstand_phase}'
+            limit = Recovery.FALL_DEG
         else:
             if self.sitstand_phase != 'idle':
-                return False
-            if isinstance(angle, (int, float)) and angle >= Recovery.STAND_DEG:
-                return False
-        return True
+                return f'sitstand {self.sitstand_phase}'
+            limit = Recovery.STAND_DEG
+        if isinstance(angle, (int, float)) and angle >= limit:
+            return f'tilt {angle:.0f} deg'
+        return ''
+
+    def _emotion_runtime_ok_locked(self, now, em, fb, filt, valid, phase, mode):
+        return not self._emotion_runtime_reason_locked(now, em, fb, filt, valid, phase, mode)
+
+    def _emotion_may_continue_locked(self, now, em, fb, filt, valid, phase, mode):
+        """Safety gate shared by the sampler and the post-inference recheck."""
+        reason = self._emotion_runtime_reason_locked(now, em, fb, filt, valid, phase, mode)
+        if not reason:
+            em.pop('invalid_since', None)
+            em.pop('stop_reason', None)
+            return True
+        transient = (reason.startswith('command link')
+                     or reason.startswith('missing joints'))
+        if em.get('silent') and transient:
+            if em.get('invalid_since') is None:
+                em['invalid_since'] = now
+            if now - em['invalid_since'] < GESTURE_GRACE_S:
+                return True
+        em['stop_reason'] = reason
+        return False
 
     def _sample_active_emotion_locked(self, now, fb, filt, valid, phase, mode, generation):
         """Advance the active emotion; returns (head, mouth) or None."""
@@ -2712,8 +2749,8 @@ class Controller:
         if em is None:
             return None
         spec = em['spec']
-        if not self._emotion_runtime_ok_locked(now, em, fb, filt, valid, phase, mode):
-            print(f"[custom-emotions] {spec.name} stopped: motion state changed", flush=True)
+        if not self._emotion_may_continue_locked(now, em, fb, filt, valid, phase, mode):
+            print(f"[custom-emotions] {spec.name} stopped: {em.get('stop_reason')}", flush=True)
             self._stop_custom_emotion_locked()
             return None
         start = em.get('motion_start_at')

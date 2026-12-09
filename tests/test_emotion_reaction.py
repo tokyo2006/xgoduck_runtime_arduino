@@ -145,6 +145,15 @@ class ReactionGestureTest(baseline.BaselineTest):
         self.assertEqual(reply['status'], 'accepted', reply)
         self.assertIsNone(self.c._active_emotion)
 
+    def test_silent_gesture_survives_a_short_link_hiccup(self):
+        from unittest.mock import patch
+        self.assertTrue(self.c.react_emotion('sad')['ok'])
+        with patch.object(self.c, '_command_link_ok_locked', return_value=False):
+            self.tick(20)   # 0.4 s < grace
+            self.assertTrue(self.c.status()['custom_emotion']['active'])
+            self.tick(30)   # 1.0 s total > grace
+        self.assertFalse(self.c.status()['custom_emotion']['active'])
+
     def test_low_battery_blocks_a_reaction(self):
         self.c.battery_phase = 'warning'
         self.assertFalse(self.c.react_emotion('happy')['ok'])
