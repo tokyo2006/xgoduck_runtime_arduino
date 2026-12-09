@@ -564,7 +564,9 @@ class Runtime:
         device = os.environ.get('DUCK_DEVICE_ID', '') or getattr(self.app, 'device_id', '')
         print('[reminder] polling for', device, flush=True)
         while not self.stop.is_set():
-            time.sleep(20)
+            # 只是兜底：主路径是服务端推送。间隔太短会在到点那一秒和推送抢，
+            # 两边各开一次会话互相拆台。
+            time.sleep(60)
             try:
                 app = self.app
                 if not device or app is None:
