@@ -495,7 +495,10 @@ class Application:
         if frames is not None and (not await cue_ready or self._wake_buffer is not frames):
             return
 
-        if wake_word and self.config.get("send_wake_word_data", False):
+        # 提醒/来电的文本必须上报（服务端靠它决定播什么），普通唤醒词仍按配置不上报。
+        sends_text = (self.config.get("send_wake_word_data", False)
+                      or (wake_word or "").startswith(("[reminder]", "[device_call]")))
+        if wake_word and sends_text:
             # 同 Omni CONFIG_SEND_WAKE_WORD_DATA: 关闭时不上报唤醒词,
             # 直接进倾听 (服务端不回开场问候)
             await protocol.send_wake_word_detected(wake_word)
@@ -585,6 +588,33 @@ class Application:
             await self.protocol.send_stop_listening()
             await self.protocol.close_audio_channel()
         self._back_to_idle()
+
+    # --- 到点提醒（本地补丁，上游同步后需重新贴回；逻辑在 reminder_bridge.py）---
+    async def notify_reminder(self, text: str) -> bool:
+        """打断当前会话或播放，然后用 `[reminder]` 让服务端直接开口。"""
+        from reminder_bridge import notify_reminder as _notify_reminder
+        return await _notify_reminder(self, text)
+
+    async def announce_reminder(self, text: str, timeout: float = 25.0) -> bool:
+        """播报并等到真正说完，返回是否出声（决定板端何时 ACK）。"""
+        from reminder_bridge import announce as _announce
+        return await _announce(self, text, timeout)
+
+    def mcp_remote_wakeup(self, arguments):
+        """网关下发的远程唤醒；reason 形如 `[reminder] <id> <text>`。"""
+        reason = str((arguments or {}).get('reason') or '').strip()
+        if not reason:
+            raise ValueError('reason required')
+        self._spawn(self._announce_reminder_task(reason))
+        return {'status': 'ok', 'message': '提醒播报已排队'}
+
+    async def _announce_reminder_task(self, reason: str):
+        # 确认由服务端在把台词交给 TTS 后完成，板端只负责打断并播报。
+        from reminder_bridge import announce
+        try:
+            print('[reminder] announce ->', await announce(self, reason), flush=True)
+        except Exception as exc:
+            print('[reminder] announce failed:', type(exc).__name__, exc, flush=True)
 
     def _back_to_idle(self):
         if self._closing:
@@ -968,7 +998,10 @@ class Application:
             # 只清未解码的 opus 残留, 保留刚入队的提示音 (send.wav 等)
             self.audio.clear_play_queue(clear_pcm=False,
                                         reset_aec=not self.audio.aec_enabled)
-            if self.state in (DeviceState.IDLE, DeviceState.LISTENING):
+            # CONNECTING 也要切：提醒/来电的服务端直接播报，tts start 往往比
+            # _connect_chat 的 LISTENING 更早到达，否则音频会被 _on_incoming_audio 丢弃。
+            if self.state in (DeviceState.IDLE, DeviceState.LISTENING,
+                              DeviceState.CONNECTING):
                 self._set_state(DeviceState.SPEAKING)
             elif self.state == DeviceState.SPEAKING:
                 self._cancel_speaking_timeout()

@@ -18,6 +18,27 @@ from voice_application import application_type
 from app_paths import DATA, PRIVATE, VENDOR, private_directory
 from voice_config import VoiceConfig, wake_profile
 from local_ipc import JsonServer, request
+
+
+def push_client_id():
+    """Saved MQTT client id; the server needs it to push reminders."""
+    try:
+        data = json.loads((PRIVATE / 'binding.json').read_text())
+        mqtt = data.get('mqtt') or {}
+        return str(mqtt.get('client_id') or '')
+    except Exception:
+        return ''
+
+
+def reminder_base(config):
+    """提醒服务地址；轮询与 ACK 必须用同一个。"""
+    return str((config or {}).get('reminder_url') or 'http://192.168.50.189:8003').rstrip('/')
+
+
+def reminder_wake(item):
+    """`[reminder] <id> <text>`: the server looks the spoken line up by id."""
+    return f"[reminder] {item.get('id')} {item.get('text', '')}".strip()
+
 from audio_devices import CaptureGain, Volume, device_identity, prepare_capture, prepare_portaudio, select_audio, usb_audio_cards
 from onboarding import Onboarding, ota_url
 from speech_mouth import SpeechMouthPublisher
@@ -407,6 +428,7 @@ class Runtime:
             audio_available=self.audio_ready, provisioned_mqtt=dict(self.onboarding.mqtt),
             provisioned_bound=self.onboarding.bound, **audio_options,
             send_wake_word_data=False, auto_start_chat=False, ambient_sound={'enabled': False},
+            reminder_url=reminder_base(cfg),
             audio=dict(output_sample_rate=16000, input_device=input_index, output_device=output_index,
                        input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=360, aec_ref_delay_ms=600),
             wakeword=dict(wakeword, interrupt_playback=True), wake_phrase=wake_phrase,
@@ -542,40 +564,37 @@ class Runtime:
         device = os.environ.get('DUCK_DEVICE_ID', '') or getattr(self.app, 'device_id', '')
         print('[reminder] polling for', device, flush=True)
         while not self.stop.is_set():
-            time.sleep(20)
+            # 只是兜底：主路径是服务端推送。间隔太短会在到点那一秒和推送抢，
+            # 两边各开一次会话互相拆台。
+            time.sleep(60)
             try:
                 app = self.app
                 if not device or app is None:
                     continue
-                base = str((self.config.get() or {}).get('reminder_url')
-                           or 'http://192.168.50.189:8003').rstrip('/')
+                base = reminder_base(self.config.get())
+                query = f'device_id={urllib.parse.quote(device)}'
+                client_id = push_client_id()
+                if client_id:
+                    # 服务端拿到 MQTT 标识才能主动推送；轮询仍是兜底。
+                    query += f'&client_id={urllib.parse.quote(client_id)}'
                 with urllib.request.urlopen(
-                    f'{base}/api/reminders/due?device_id={urllib.parse.quote(device)}',
+                    f'{base}/api/reminders/due?{query}',
                     timeout=5,
                 ) as resp:
                     data = json.load(resp)
                 for item in data.get('reminders') or []:
                     print('[reminder] due', item.get('id'), item.get('text'),
                           'state=', getattr(app, 'state', '?'), flush=True)
+                    wake = reminder_wake(item)
                     future = asyncio.run_coroutine_threadsafe(
-                        app.notify(item.get('text', '')), self.loop
+                        app.announce_reminder(wake), self.loop
                     )
                     try:
-                        spoken = future.result(timeout=15)
+                        spoken = future.result(timeout=40)
                     except Exception as exc:
                         print('[reminder] notify error:', type(exc).__name__, exc, flush=True)
                         spoken = False
                     print('[reminder] notify ->', spoken, flush=True)
-                    if not spoken:
-                        continue
-                    body = json.dumps({'id': item.get('id')}).encode()
-                    req = urllib.request.Request(
-                        f'{base}/api/reminders/ack', data=body,
-                        headers={'Content-Type': 'application/json'}, method='POST')
-                    try:
-                        urllib.request.urlopen(req, timeout=5).close()
-                    except Exception:
-                        pass
             except Exception as exc:
                 print('[reminder] poll error:', type(exc).__name__, exc, flush=True)
                 continue
