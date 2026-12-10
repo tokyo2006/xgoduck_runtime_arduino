@@ -36,10 +36,10 @@ current_ssid() {
 virtual_ip() {
     local v
     v=$("$IPSEC" status "$CONN" 2>/dev/null |
-        sed -n 's/.*TS \([0-9][0-9.]*\)\/32 ===.*/\1/p' | head -1)
+        sed -n 's/.*[[:space:]]\([0-9][0-9.]*\)\/32 ===.*/\1/p' | head -1)
     [ -n "$v" ] && { printf '%s' "$v"; return; }
     ip -4 -o addr show 2>/dev/null |
-        awk '$4 ~ /^10\./ {sub(/\/.*/, "", $4); print $4; exit}'
+        awk '$4 ~ /^10\..*\/32$/ {sub(/\/.*/, "", $4); print $4; exit}'
 }
 
 # Traffic from the duck and from its Docker containers must leave through the
