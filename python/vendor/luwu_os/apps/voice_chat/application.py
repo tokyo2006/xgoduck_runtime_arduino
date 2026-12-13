@@ -1085,6 +1085,15 @@ class Application:
         status["interrupt_mode"] = mode
         status["aec_backend"] = (self.audio.aec.backend
                                  if self.audio and self.audio.aec.available else "none")
+        # 本地补丁：电量由 voice_process 注入（板端没有 power_supply 节点）。
+        provider = self.config.get("battery_provider")
+        if callable(provider):
+            try:
+                battery = provider() or {}
+                if isinstance(battery, dict) and battery:
+                    status["battery"] = battery
+            except Exception as exc:
+                print(f"[app] 读取电量失败: {exc}", flush=True)
         return status
 
     def mcp_set_aec(self, enable) -> dict:
