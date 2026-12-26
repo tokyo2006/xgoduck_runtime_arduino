@@ -222,7 +222,7 @@ class ForwardAvoidance:
             while not self.stop_event.is_set():
                 try:
                     # status renews the monitor lease. Its worker alone calls
-                    # the MCU at 5 Hz, even with all browser pages closed.
+                    # the MCU at 15 Hz, even with all browser pages closed.
                     self.update(self.monitor.status())
                 except Exception as exc:
                     self.update(dict(state='unavailable', fresh=False, error_message=str(exc)))

@@ -59,8 +59,8 @@ static void tofTask(void*, void*, void*) {
   if (device != 0xf0 || revision != 0x02) { tofFail(1); return; }
   if (!tofSensor.begin(0x29, Wire1)) { tofFail(2); return; }
   if (!tofSensor.setResolution(64)) { tofFail(3); return; }
-  if (!tofSensor.setRangingFrequency(5)) { tofFail(4); return; }
-  if (tofSensor.getResolution() != 64 || tofSensor.getRangingFrequency() != 5) {
+  if (!tofSensor.setRangingFrequency(15)) { tofFail(4); return; }
+  if (tofSensor.getResolution() != 64 || tofSensor.getRangingFrequency() != 15) {
     tofFail(5); return;
   }
   if (!tofSensor.startRanging()) { tofFail(6); return; }

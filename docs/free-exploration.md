@@ -1,0 +1,84 @@
+# 自由探索（P0 基础 + P1 首版）
+
+XGO Duck 在站稳的 `policy` 模式下，用头部 VL53L5CX 8×8 ToF、腿部接触里程计和一个
+轻量自主状态机自行走动。实现参照 Pollen Robotics Microduck 0.23.2 的
+`autod/src/brain.rs`、`autod/src/obstacle.rs`、`odometry` 与 `kinematics/tof.rs`
+（Apache-2.0），几何使用 XGO Duck 自己的 MJCF。
+
+## 使用
+
+1. 确认小鸭已绑好 15 个舵机、完成标定且 ToF 正常；它必须在头部并且镜头朝前。
+2. 把本版 `sketch/tof_sensor.h` 随 App 一起编译/上传。ToF 从 5 Hz 提高到 **15 Hz**；
+   旧固件仍是 5 Hz，主机端也能工作，但 15 Hz 的快速避障是配合本版固件的。
+3. 打开中控 → **行走 / 起身**，站稳。电脑控制页或手机驾驶舱会出现
+   **自由探索 / Explore** 开关（也可用语音 MCP 工具 `Duck.SetAutonomy`）。
+4. 点击开关或说「小鸭，去自由探索」。它会停 0.8 秒看一眼、再选一个 1–3 m 外的目标，
+   用腿部接触里程计走过去，遇到障碍会减速、停下并转向更空的一侧。
+5. 再点一次开关、在驾驶舱按「停止移动」、说「停」或让语音执行任意动作，都会结束探索。
+
+## 安全规则
+
+- 只有 `policy` 模式使能、`recovery.phase == walk`、反馈/IMU/电量正常、站稳且 ToF
+  有一帧新鲜数据时才能开始。
+- 速度上限 0.16 m/s、角速度上限 0.5 rad/s；**从不发负速度**。手动模式原有的 0.2 m/s
+  上限保持不变。
+- ToF 无数据、数据过期（>1.5 s）、或最近一次观察前转过 0.45 rad / 移动 0.5 m：只准转，不准前进。
+- 前方走廊（以喙前 0.18 m 为起点、半宽 0.12 m）内确认的障碍：
+  - <0.45 m 时按接近程度降速并向空侧偏转；
+  - <0.15 m 时停止并转向空侧，持续约 1.2 s；连续三次受阻会转 1.8 s。
+  - 障碍在里程计坐标里记忆 1.5 s；同一帧或相邻帧 8 cm 内的第二点才算确认。
+- 原有的 ToF 前向限位（`ForwardAvoidance`）继续在每条前进指令前生效；如果它先拦下，
+  探索状态机会把这次当作受阻并转入转向，不会产生持续重试。
+- 摇杆/手机驾驶舱/手柄一动：探索**暂停**（不再发指令）。松开后等 1 s，确认重新站稳、
+  没有动作、没有按钮输入，才自动接回；任何语音运动/动作、切换模式、坐下、跌倒、
+  低电、反馈故障、组件重启会**彻底结束**探索，需要重新开启。
+- 关闭时清零前进/转向和头部目标；保留平衡与舵机扭矩。`Duck.Stop` 同样会结束探索。
+- 首版不含地图、踢球、表情/跳舞、抚摸、抱起检测；也不使用头部 IMU（本次几何用测到的
+  颈部/头部关节角 + 躯干重力即可，头部 IMU 的孔位已在 XGO 模型里）。
+
+## API / MCP
+
+```
+GET  /api/autonomy          -> {mode, armed, active, suspended, suspended_reason,
+                                available, block_reason, state, goal, energy, gate,
+                                obstacle, odometry, ...}
+POST /api/autonomy          {"mode": "explore" | "off"}
+                             header: X-Duck-Cockpit: 1 (same-origin write guard)
+
+MCP Duck.SetAutonomy(mode="explore" | "off")
+MCP Duck.GetAutonomy()
+Duck.GetStatus().autonomy   包含同一份状态
+Duck.Stop()                 会结束自由探索
+```
+
+`POST /api/autonomy` 只在能真正开始的时候返回 200；否则 400 的 `detail` 是中文原因。
+例如 `请先切到「行走 / 起身」模式并站稳，再开启自由探索。`。
+
+## 主要文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `python/duck_kinematics.py` | MJCF 解析、头部/脚部 FK、level-from-gravity、接触里程计 |
+| `python/xgoduck_anchors.json` | 从 XGO 脚踝 STL 导出的 12+12 个足底接触候选点 |
+| `python/odometry_tracker.py` | 50 Hz 后台里程计和最近 1 s 的 (pose, head, gravity) 历史 |
+| `python/tof_geometry.py` | 8×8 测距的地面剔除/障碍点投影、记忆和走廊摘要 |
+| `python/explore.py` | 目标选择、新鲜度评分、能量、休息、障碍门控的纯状态机 |
+| `python/autonomy.py` | 20 Hz 管理线程、控制权交接、安全启停、与中控/MCP 的接口 |
+| `assets/autonomy-ui.js` | 桌面与手机上的探索开关（独立轮询，不发送运动） |
+
+`python/models/xgoduck_robot_walk.xml` 来自
+`LuwuDynamics/xgoduck_rl` commit `a4c78aacd5eaa724cf246fe12d24bfe1e837fa50`
+（Apache-2.0）。足底候选点由同一仓库的 `left_ankle.stl` / `right_ankle.stl`
+在各自的 `left_foot` / `right_foot` site 坐标系中导出；详见
+`python/xgoduck_anchors.json` 和 `provenance/xgoduck_model.json`。
+
+## 已知边界与实机验收
+
+- 几何里程计和 ToF 投影只经过合成数据 + 模型几何测试；**还没有上板实测**。
+- 上板第一步应是只读：确认 `/api/odometry` 的 height / heading 和 15 Hz ToF 无丢帧；
+  再扶稳小鸭、在开阔平地以低速试 10 秒、然后才做自主行走。
+- ToF 网格方向假定与现有 `grid_mm` 的“左上角第一格、行 0 朝上”一致（SparkFun
+  示例反向原始列序）。如果实机安装方向不同，先对照 `tof_geometry.BEAM_RAW_INDEX`
+  校正，不要直接让它在障碍附近走。
+- 没有地图、SLAM、头部 IMU；不会识别悬崖/镜子/透明物，也不会主动后退。
+  自动探索只适合平整、封闭、低矮无电线的练习场地，且需用户在场。

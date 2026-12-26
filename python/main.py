@@ -36,6 +36,8 @@ from app_paths import DATA, PRIVATE, ROOT
 from mouth_ipc import MouthReceiver
 from tof_status import ToFMonitor
 from forward_avoidance import ForwardAvoidance
+from odometry_tracker import OdometryTracker
+from autonomy import AutonomyManager
 
 # Bound GIL handoff latency between the 100 Hz receiver, policy and WebUI.
 sys.setswitchinterval(0.001)
@@ -51,7 +53,8 @@ mouth_receiver = MouthReceiver(mouth_path, token, access.speech)
 def voice_dispatch(method, path, body):
     if method == 'GET' and path == '/state':
         with access.lock:
-            return {'motion': controller.status(), 'control': access.state()}
+            return {'motion': controller.status(), 'control': access.state(),
+                    'odometry': odometry.status(), 'autonomy': autonomy.status()}
     if method == 'GET' and path == '/tof':
         sensor = tof.status()
         # Explicit measurements also work when background avoidance is off.
@@ -62,6 +65,12 @@ def voice_dispatch(method, path, body):
         return access.heartbeat(**body)
     if method == 'POST' and path == '/action':
         return access.start_action(**body)
+    if method == 'GET' and path == '/autonomy':
+        return autonomy.status()
+    if method == 'POST' and path == '/autonomy':
+        if set(body) - {'mode'}:
+            raise ValueError('Unexpected autonomy field')
+        return autonomy.set_mode(body.get('mode'))
     if method == 'POST' and path == '/speech-mouth':
         return access.speech(**body)
     if method == 'POST' and path == '/cancel':
@@ -118,9 +127,12 @@ register_media(ui)
 gamepad_control = register_gamepad(
     ui, controller, play_sound=lambda kind: request(voice_port, token, '/duck-call', {'kind': kind}, timeout=12))
 access.gamepad = gamepad_control
-tof = ToFMonitor(retry=1.)
+tof = ToFMonitor(retry=1., interval=1 / 15)
 avoidance = ForwardAvoidance(tof, settings_path=DATA / 'obstacle-avoidance.json')
 controller.attach_forward_avoidance(avoidance)
+odometry = OdometryTracker(controller)
+autonomy = AutonomyManager(controller, access, tof, odometry)
+access.autonomy = autonomy
 bridge_recovery = BridgeRecovery(controller, {
     'duck_state': controller.receive,
     'duck_diagnostics': controller.receive_diagnostics,
@@ -195,9 +207,32 @@ def tof_avoidance(request: Request, body: dict):
 
 def cockpit_motion(request: Request, body: dict):
     require_cockpit(request)
+    if isinstance(body, dict) and body.get('kind') == 'stop':
+        autonomy.stop('cockpit stop')
     try:
         return access.cockpit_motion(**body)
     except (TypeError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+
+def robot_status():
+    data = controller.status()
+    data['odometry'] = odometry.status()
+    data['autonomy'] = autonomy.status()
+    return data
+
+def autonomy_status():
+    return autonomy.status()
+
+def odometry_status():
+    return odometry.status()
+
+def autonomy_set(request: Request, body: dict):
+    require_cockpit(request)
+    if not isinstance(body, dict) or set(body) - {'mode'}:
+        raise HTTPException(400, 'Expected {mode: explore|off}.')
+    try:
+        return autonomy.set_mode(body.get('mode'))
+    except ValueError as exc:
         raise HTTPException(400, str(exc))
 
 def filtering(body: dict):
@@ -312,7 +347,10 @@ def app_version():
 
 
 ui.expose_api('GET', '/api/version', app_version)
-ui.expose_api('GET', '/api/status', controller.status)
+ui.expose_api('GET', '/api/status', robot_status)
+ui.expose_api('GET', '/api/autonomy', autonomy_status)
+ui.expose_api('GET', '/api/odometry', odometry_status)
+ui.expose_api('POST', '/api/autonomy', autonomy_set)
 ui.expose_api('GET', '/api/emotions', custom_emotions_list)
 ui.expose_api('POST', '/api/emotion', custom_emotion_run)
 ui.expose_api('POST', '/api/emotions/reload', custom_emotions_reload)
@@ -350,6 +388,8 @@ ui.expose_api('POST', '/api/servo', servo_action)
 worker = threading.Thread(target=controller.run, name='policy50', daemon=True)
 bridge_recovery.start()
 avoidance.start()
+odometry.start()
+autonomy.start_worker()
 worker.start()
 ipc.start()
 mouth_receiver.start()
@@ -358,6 +398,8 @@ voice.start()
 try:
     App.run()
 finally:
+    autonomy.close()
+    odometry.close()
     bridge_recovery.close()
     avoidance.close()
     tof.close()

@@ -106,10 +106,12 @@
       </div>
       <div class="motion-status-row">
         <p id="motionStatus" role="status" data-i18n="waitingFeedback">等待反馈</p>
+        <span id="exploreStatus" class="explore-status" role="status" hidden></span>
         <button id="openWalkingHelp" type="button" aria-haspopup="dialog" aria-controls="walkingHelpDialog" data-i18n="walkingHelp">走不稳？</button>
       </div>
       <div class="cockpit-action-rows">
         <button type="button" class="stand-action" data-motion="stand" data-i18n="actionStand" disabled>站起来</button>
+        <button type="button" id="exploreToggle" class="explore-action" aria-pressed="false" disabled>自由探索 / Explore</button>
         <button type="button" data-motion="sit" data-i18n="actionSit" disabled>坐下</button>
         <button type="button" class="compact-only quack-action" data-duck-sound="greet" data-i18n="duckQuack" disabled>鸭叫</button>
         <div id="additionalActions">
@@ -258,4 +260,5 @@
   <div id="framePanel" hidden><p class="frame-hint" id="frameHint"></p><iframe id="settingsFrame" title="小鸭配置" data-i18n-title="configuration" src="about:blank"></iframe></div>
 </dialog>
 <script src="mobile-i18n.js?v=pad-toggle"></script><script src="mobile-fullscreen.js?v=cockpit-portrait"></script><script src="mobile-audio.js?v=20261013-live"></script><script src="mobile-tof.js?v=tof-avoidance"></script><script src="remote-control-notice.js"></script><script src="mobile-motion.js?v=align-9527"></script><script src="mobile-binding.js?v=camera-region"></script><script src="mobile.js?v=pad-toggle"></script><script src="mobile-startup.js?v=20261102-startup1"></script>
+<script src="/autonomy-ui.js" defer></script>
 </body></html>

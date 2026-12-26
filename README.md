@@ -4,6 +4,8 @@ English · [简体中文](README_CN.md) · [XGO Duck Wiki](https://wiki.xgorobot
 
 Voice chat, motion control, USB audio/video and ToF ranging for XGO Duck on Arduino UNO Q. Use a browser for everyday operation; Duck does not need a display.
 
+Once standing in Walk / get up mode, press **Explore** in the cockpit: Duck can wander on its own using the head 8x8 ToF and leg odometry. Start on flat, enclosed ground with a spotter; rules and API are in [docs/free-exploration.md](docs/free-exploration.md).
+
 Prepare an Arduino UNO Q running official Debian 13, a carrier board, a USB data cable, a battery and servos. Voice chat needs a USB microphone and speaker. A USB camera and a VL53L5CX ToF sensor on the onboard Qwiic port are optional.
 
 The first seven steps follow the official developer guide, with this repository’s XGO Duck AI packages and startup commands.

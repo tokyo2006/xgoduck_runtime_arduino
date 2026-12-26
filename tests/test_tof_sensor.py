@@ -88,7 +88,7 @@ struct SparkFun_VL53L5CX {
   bool setResolution(unsigned) { return true; }
   bool setRangingFrequency(unsigned) { return true; }
   unsigned getResolution() { return 64; }
-  unsigned getRangingFrequency() { return 5; }
+  unsigned getRangingFrequency() { return 15; }
   bool startRanging() { return true; }
   bool isDataReady() {
     if (sim.noFrames) return false;

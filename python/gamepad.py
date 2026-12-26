@@ -203,7 +203,7 @@ class GamepadControl:
                 raise ValueError('Finish or cancel button binding first.')
             if self.controller.mode in ('calibrate', 'servo_debug'):
                 raise ValueError('Exit calibration or servo setup first.')
-            if self.controller.input_source == 'web':
+            if self.controller.input_source in ('web', 'autonomy'):
                 self.controller.twist = [0.] * 3
                 self.controller.generation += 1
                 self.controller.input_source = 'gamepad'
@@ -325,7 +325,7 @@ class GamepadControl:
                 else:
                     self._roller_releasing = False
                     twist = self._smoothed_twist = self._smooth_twist(self._smoothed_twist, target)
-                if self.controller.input_source == 'web' and any(twist):
+                if self.controller.input_source in ('web', 'autonomy') and any(twist):
                     self.controller.input_source = 'gamepad'
                 result = self.controller.command(
                     twist=twist, source='gamepad',

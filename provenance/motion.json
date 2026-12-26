@@ -48,11 +48,11 @@
     "integration": "Stable control/calibration/servo web files and MCU protocol. Retain AI source ownership and independent ToF task. AppController blocks arming for nondefault legacy software zeros until all hardware centers are acknowledged. Chat/media/dual-mic/wake/mouth remain."
   },
   "sha256": {
-    "assets/app.js": "d096db510c42d3537c10cb5e4c07d8108c18de66699cd826361709af93b1010c",
+    "assets/app.js": "2c1c2eaba439911e345537d34124e66eb314103cf50df705795c5ef843defa6b",
     "assets/calibrate.html": "52a45290c09d7bcd2bfce2253e5df7777e070115ced7f587fd54972675907d3d",
     "assets/calibrate.js": "88c66b7b37d3c0474a8426d6b1d21fae8c59d2c7c758190ff397ac4979d543eb",
     "assets/imu-calibration-pose.png": "eb0415f86555cab9fb6f70d017b55aff6ad9dc6ec8e81775bac0a20177ff1da5",
-    "assets/index.html": "bd20cd9db81cd69f1761d9b2ce060d3b056862dd7931f6118ac1a897416008ce",
+    "assets/index.html": "ce2059dd792860b17a8108e42368a703d12fe34a1b6b501abfc7ca934c810955",
     "assets/hardware-check.css": "3be2f53b541c0ae10ce63dfaf2cf51482ed38b703d447da599d81173bcc9062c",
     "assets/hardware-check.js": "e937baacfd7887554b06a6a4834f3e3e85a87b17a610340709c4ece1a0096bd2",
     "assets/hardware-contact.webp": "73a7982b80718b1669111245395655a117406f5444c49d15c4dab146116d2f28",
@@ -69,12 +69,12 @@
     "assets/style.css": "16c95479ae79453d29e480d6ec7521f16c098a07a7efaa9c83634144eae12065",
     "python/bridge_recovery.py": "b4761fcb0cf9438727c035a8e95bfa1db684073f8566fb287c2f63871146008d",
     "python/controller.py": "bac6e3bb8a06d28b7e74f9386878ff0b87ac66328e1f8024026d8d56b66849bf",
-    "python/duck_thing.py": "194d0204859b71a1d780d4dc7cf07df068c1e93c28e0c89805248b8f7caef625",
-    "python/forward_avoidance.py": "d66fc529b00fb24bde20f49929cc543437724544cde92b575af47d6b405d5e5b",
-    "python/gamepad.py": "672a7ef04e4e58a215ce596653faed52eea04afad32c03af9b31f668845d58cd",
+    "python/duck_thing.py": "c9d7de5e9211974bdc9e55ef79bc86bb8c3a85abfa3beac4af39314444ca2b10",
+    "python/forward_avoidance.py": "95ab08db66397c2734ef710dd1c637f4d81633811c0703236b2dc8e5b5c091a3",
+    "python/gamepad.py": "4a9e49a8ebb3b7c7a389fcbe233086349569175776408cc7e0525bb41d2b1639",
     "python/heading.py": "322f28038ae4e70fa5b585cef5b9617c50dfc6fa93f68d8550ed0eac59a036cb",
-    "python/main.py": "56ab327a7c188c44b5ed58e563cf3ea4424770ba1d532348940883f1a0994ce3",
-    "python/motion_access.py": "4410a098471b7afe8a6614e9d69a4f08cbefd8657ceecd74d90171087841fab8",
+    "python/main.py": "245ad5c0791ae26933ba999eda3ead9e226e04e8d76edae84dc10d0bf9a88108",
+    "python/motion_access.py": "ccac9dca879f3a4fe38d01d4806113929de72a457b80a7468cf585c7f648dbf4",
     "python/motion_calibration.py": "6974364f951ff55b3d194a6685a90067df24ac0af6cd766c20060e0139cd4237",
     "python/policy.py": "15138c21a8197bf2f3426f472b968816aaa5bf3951db4b31b79a6aad53e53e4a",
     "python/proc.py": "b4d038bb5c9844284fbc6ad500ad907e619e39488ec3714f6c2cddfba7fdf488",
@@ -100,7 +100,7 @@
     "sketch/ip_matrix.h": "66b4e6760d0609df313e9a80c31f6a5508e2caf00cde3bd9e1f6d73c93709144",
     "sketch/sketch.ino": "50b4f264ef6fb3393be4e287d8ca5ce0f6513d25059877f9469fba4660cec8b7",
     "sketch/sketch.yaml": "a1c693c8aa7108bb9f25999edfa6a22343d84dc00de911ba4f394056fce4f924",
-    "sketch/tof_sensor.h": "72f4463bdfd8da5d307281fa988cd4a6f0d8e6b90f7bda8643ff947ace106303",
+    "sketch/tof_sensor.h": "673a71ee5bf420985fe68a53380cd1919492d867d05345382f8f57272e947c88",
     "sketch/uart_fifo.h": "90ed76314fe73c522bb0c1984f12168ef89349458cb0e2d861a05e6b4ecb5fd8",
     "tools/prepare-bridge.py": "2f225f785df03f98ae399b66aff7c7a3d4a13a91b836b71691498edd4da04e15",
     "assets/panel-language.js": "4bb7c54107d415583c3e7793834afbae4d35fdb6aeb04567c377c363a9539bcd",
@@ -185,7 +185,7 @@
     "assets/mobile-i18n.js": "eed63ae48e0d63bd6d8b61a43a3099a0d665495d3d8c3cbd263905dad3ead0c8",
     "assets/mobile-tof.css": "4bd3284979dc3d348dca7fe031244703819b379db390900629a5b526370a165d",
     "assets/mobile-tof.js": "d89e7999967554529a92b32aff6d6b476e3c0a468dededf934199a37a6677b93",
-    "python/tof_status.py": "9088d2aa027528d608de1513cc889a2ce92ad954342221739b9780aabb2d6fb9",
+    "python/tof_status.py": "ac8822c2abc23fdd9c67bd40b301db599801ae5fcb5b6ec8d1679e98eac9a951",
     "assets/audio.html": "a63053a9105807807e448093e34f8c920bb305738d84a480b5d77045adc31f15",
     "assets/camera.js": "55178712a1d151347873f45802a75276b6913d7a079a05cf26f1cb837b30d5e9",
     "assets/gamepad.css": "11f16e0489747b82907b94f0f191a7eac646f632320f18dc6a68406b8efbc585",
@@ -200,7 +200,7 @@
     "assets/mobile-icon.svg": "722df2455afe3e2ee47743e8ab371b5138299574c41aec5e56f103f3df081727",
     "assets/mobile-pcm.js": "2521318e650247b2a7b43f8a99569cb45ff5cba1efb00276fc985e35cf0fa2de",
     "assets/mobile.css": "d2f77912e3c5b4e1629f214da95b8a7055070aede8195924cd3ca36182a2c2f5",
-    "assets/mobile.html": "6a3399ff52749ff0200dbb5075019a23e924ba43fe8171758f65942296d0322c",
+    "assets/mobile.html": "805efa1efc490c06646661a48225f8259d57debdaec6b2929d3537865ba750b8",
     "assets/mobile.js": "5065deeec5c7b5b8eab6b8d3e1995e6b7a4f450121e54e329d846db152295a68",
     "assets/mobile-motion.js": "66f81c5aeed3560051aae317066df50a510114b7c176ae0d1dd5035185b219e3",
     "assets/mobile.webmanifest": "2194fa670294844db7bd82cd5d8f3c3dc222633642caa3fc31e7f34c854f4c9f",
@@ -1054,5 +1054,43 @@
       "python/voice_config.py": "fa3b128c03c7b354a2739b2137fe22bdb1878f1d40ded0cff27d621a49f8d511"
     },
     "note": "wake_profile() 先看 wake_word 字段（auto/cn/en），auto 时沿用 region+language 推断。"
+  },
+  "free_exploration": {
+    "source_reference": {
+      "repository": "https://github.com/pollen-robotics/microduck",
+      "release": "0.23.2",
+      "commit": "65d691407d802aa4b2725310d7a79003706d5ccd",
+      "files": [
+        "autod/src/brain.rs",
+        "autod/src/obstacle.rs",
+        "odometry/src/lib.rs",
+        "odometry/src/anchors.rs",
+        "kinematics/src/tof.rs",
+        "kinematics/src/head.rs"
+      ],
+      "license": "Apache-2.0"
+    },
+    "robot_model": {
+      "repository": "https://github.com/LuwuDynamics/xgoduck_rl",
+      "commit": "a4c78aacd5eaa724cf246fe12d24bfe1e837fa50",
+      "file": "src/mjlab_microduck/robot/xgoduck/robot_walk.xml",
+      "license": "Apache-2.0"
+    },
+    "note": "XGO geometry differs from Microduck; geometry and foot anchors are derived from the XGO model. The brain is a reduced Python implementation focused on free exploration.",
+    "sha256": {
+      "python/autonomy.py": "6f7104a15eeac267e8d7725e5a8b2c6507b677a285127134ce5a0b1638c6ea86",
+      "python/explore.py": "18b988eb8f9150cb5bd20fec988fe12d70f070c7dbf1da160b702355e1131a51",
+      "python/tof_geometry.py": "93c16a0f0e111e02ebd5257da89a9a200506b7886b051eff4d98cfdaadd234b8",
+      "python/duck_kinematics.py": "b283c31249f4867a0b63f87e0fce5834bc684e8e84b779fa3a25abe13690d267",
+      "python/odometry_tracker.py": "0f2e7f5f05a27a2043d2389553f6482a2acbff399003e7ac8e77674c201da0f9",
+      "python/xgoduck_anchors.json": "19c8a4b906543988f7400beb4d73fe9651f8d640ec1cff5fa8205a955118443b",
+      "python/models/xgoduck_robot_walk.xml": "e7375dfa446913e1f13bb7c05755b7451919ee1a369c9307910a90e7b07301e2",
+      "assets/autonomy-ui.js": "7ccc570063c751b2e5293c5607982a606ddfbbbe48f761dd5e79501acf0d9719",
+      "tests/test_autonomy.py": "2bde1f64f7d1268dd55775cd14a92bb647905c72c96067b9a18e518140dd7a34",
+      "tests/test_explore.py": "28a64d200f03ab49de353c32fb47bfb8798e9673b39fc81e68c08c9f4f7e1179",
+      "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
+      "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
+      "docs/free-exploration.md": "80c7be360c1dae4bc9a79e39067e7f2fa75b7f66d422676c322f8f8fea507195"
+    }
   }
 }

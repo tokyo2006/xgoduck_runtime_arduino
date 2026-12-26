@@ -1934,7 +1934,7 @@ class VoiceMotionTest(unittest.TestCase):
     def test_tof_tool_reads_real_ipc_without_any_motor_write_and_preserves_frame_metadata(self):
         self.tof_readback = dict(sensor=dict(state='ranging', fresh=True, seq=12, age_ms=90,
             valid_zones=64, center_mm=230, min_mm=200, max_mm=800, resolution=[8, 8],
-            frequency_hz=5, grid_mm=[[230]*8 for _ in range(8)]),
+            frequency_hz=15, grid_mm=[[230]*8 for _ in range(8)]),
             front=dict(available=True, front_distance_mm=224, state='blocked', frame_seq=11,
                        age_ms=110, valid_front_zones=8, forward_ready=False,
                        blocking_reason='前方约22厘米，已暂停前进。'))

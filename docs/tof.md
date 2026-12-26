@@ -7,7 +7,7 @@ Connect it before starting the App; the current driver probes once at MCU boot.
 
 The STM32 runs SparkFun's pinned 1.0.3 driver in a separate priority-8 task,
 below the priority-4 motor/IMU loop and priority-6 feedback task. It initializes
-the sensor, selects **8 × 8 zones at 5 frames/s**, and keeps the latest snapshot.
+the sensor, selects **8 × 8 zones at 15 frames/s**, and keeps the latest snapshot.
 Initialization can take several seconds. This optional sensor never enables
 motors or changes motion commands. It currently provides measurements only;
 obstacle avoidance and voice/MCP tools have not been connected to it.
@@ -124,7 +124,7 @@ reported, the MCU watchdog remained clear and motors remained unloaded.
 ## 中文说明
 
 传感器插 **UNO Q 主板的 Qwiic 口**，使用 STM32 的 `Wire1`，地址 `0x29`。
-驱动开机探测一次，以独立低优先级任务读取 **8×8、5 Hz** 的距离阵列。
+驱动开机探测一次，以独立低优先级任务读取 **8×8、15 Hz** 的距离阵列。
 上面的命令只读数据；无须额外安装 Arduino 库。接了传感器时，初始化需要数秒。
 不插 ToF 正常启动；运行中拔出仅把 ToF 标为离线，不停止其他功能。
 
