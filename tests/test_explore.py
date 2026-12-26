@@ -140,3 +140,77 @@ class ExploreBrainTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExploreHeadAndStatesTest(unittest.TestCase):
+    def test_standing_look_and_chill_move_only_the_head(self):
+        for state in ('look', 'chill'):
+            brain = ExploreBrain(seed=9)
+            brain._enter(state)
+            seen_nonzero = False
+            for _ in range(30):
+                out = brain.step(0.05, (0, 0, 0), CLEAR)
+                self.assertEqual(out.vx, 0.0)
+                self.assertEqual(out.wz, 0.0)
+                self.assertTrue(all(-1.0 <= value <= 1.0 for value in out.head))
+                seen_nonzero = seen_nonzero or any(abs(value) > 0.01 for value in out.head)
+            self.assertTrue(seen_nonzero, state)
+
+    def test_walking_has_a_small_head_bob_and_glances(self):
+        brain = wander_brain(goal=(4.0, 0.0), seed=5)
+        heads = []
+        for _ in range(80):
+            out = brain.step(0.05, (0, 0, 0), CLEAR)
+            heads.append(out.head)
+        self.assertTrue(any(abs(head[2]) > 0.05 for head in heads))
+        self.assertTrue(any(abs(head[1]) > 0.02 for head in heads))
+        self.assertTrue(all(-1.0 <= value <= 1.0 for head in heads for value in head))
+
+    def test_survey_sweeps_the_head_both_ways_without_walking(self):
+        brain = ExploreBrain(seed=2)
+        brain._enter('survey')
+        yaws = []
+        for _ in range(int(brain.state_dur / 0.05) + 2):
+            out = brain.step(0.05, (0, 0, 0), CLEAR)
+            self.assertEqual(out.vx, 0.0)
+            self.assertEqual(out.wz, 0.0)
+            yaws.append(out.head[2])
+        self.assertGreater(max(yaws), 0.4)
+        self.assertLess(min(yaws), -0.4)
+
+    def test_gesture_states_only_animate_the_head_and_finish(self):
+        for state in ('stretch', 'ruffle', 'dance', 'sneeze'):
+            brain = ExploreBrain(seed=11)
+            brain._enter(state)
+            brain._choose_next = lambda: 'look'
+            duration = brain.state_dur
+            moved = False
+            steps = 0
+            while brain.state == state and steps < 400:
+                out = brain.step(0.05, (0, 0, 0), CLEAR)
+                self.assertEqual(out.vx, 0.0)
+                self.assertEqual(out.wz, 0.0)
+                moved = moved or any(abs(x) > 0.01 for x in out.head)
+                steps += 1
+            self.assertTrue(moved, state)
+            self.assertLessEqual(steps * 0.05, duration + 0.06, state)
+            self.assertNotEqual(brain.state, state)
+
+    def test_turn_state_faces_its_direction_with_the_head(self):
+        brain = ExploreBrain(seed=3)
+        brain.turn_rate = brain.max_turn
+        brain._enter('turn', 1.0)
+        out = brain.step(0.05, (0, 0, 0), CLEAR)
+        self.assertEqual(out.wz, brain.turn_rate)
+        self.assertGreater(out.head[2], 0.2)
+        out = brain.step(1.01, (0, 0, 0), CLEAR)
+        self.assertNotEqual(brain.state, 'turn')
+
+    def test_weighted_next_state_never_returns_an_unknown_state(self):
+        allowed = {'wander', 'turn', 'rest', 'stretch', 'ruffle', 'dance',
+                   'sneeze', 'look', 'chill', 'survey'}
+        brain = ExploreBrain(seed=8)
+        for state in allowed:
+            brain._enter(state)
+            for _ in range(20):
+                self.assertIn(brain._choose_next(), allowed)

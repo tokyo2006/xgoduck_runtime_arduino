@@ -258,9 +258,11 @@ class AutonomyManager:
             c = self.controller
             c.input_source = 'autonomy'
             c.twist = [0.0, 0.0, 0.0]
+            c.head = [0.0, 0.0, 0.0, 0.0]
             c.generation += 1
             c.web_time = time.monotonic()
             self._last_tick = now
+            print('[autonomy] explore start', flush=True)
             return self.status()
 
     def _stop_locked(self, reason):
@@ -281,6 +283,7 @@ class AutonomyManager:
         self.suspended_since = None
         self._resume_after = None
         self.last_reason = reason or 'stopped'
+        print('[autonomy] explore stop:', self.last_reason, flush=True)
         self.last_command = None
         self.obstacles.reset()
         self._last_tof_seq = None
@@ -317,6 +320,7 @@ class AutonomyManager:
             self.suspended_since = now
             self._resume_after = now + RESUME_GRACE_S
             self.last_command = None
+            print('[autonomy] suspended:', reason, flush=True)
 
     # -- worker -----------------------------------------------------------
     def _run(self):
@@ -417,11 +421,17 @@ class AutonomyManager:
                 dt = 0.0 if self._last_tick is None else min(MAX_DT, max(0.0, now - self._last_tick))
                 self._last_tick = now
                 cmd = self.brain.step(dt, sample.pose, obstacle)
+                if cmd.state != self.last_state:
+                    print('[autonomy] state', cmd.state, 'energy', round(cmd.energy, 2),
+                          'gate', cmd.gate,
+                          'goal', (None if cmd.goal is None else [round(cmd.goal[0], 2),
+                                                                   round(cmd.goal[1], 2)]),
+                          flush=True)
                 self.last_state, self.last_goal = cmd.state, cmd.goal
                 self.last_gate, self.last_energy = cmd.gate, cmd.energy
                 self.last_command = [round(cmd.vx, 4), 0.0, round(cmd.wz, 4)]
                 out = c.command(twist=[cmd.vx, 0.0, cmd.wz],
-                                head=[0.0, 0.0, 0.0, 0.0], source='autonomy')
+                                head=list(cmd.head), source='autonomy')
                 if isinstance(out, dict) and out.get('forward_blocked'):
                     self.brain.notify_blocked()
                     self.last_gate = 'blocked'
@@ -470,6 +480,7 @@ class AutonomyManager:
         self._resume_after = None
         self._last_tick = now
         self.last_reason = 'resumed after manual input'
+        print('[autonomy] resumed after', reason, flush=True)
         if sample is not None:
             obstacle = self.obstacles.summary(sample)
             self.last_obstacle = obstacle

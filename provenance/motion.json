@@ -1078,19 +1078,19 @@
     },
     "note": "XGO geometry differs from Microduck; geometry and foot anchors are derived from the XGO model. The brain is a reduced Python implementation focused on free exploration.",
     "sha256": {
-      "python/autonomy.py": "6f7104a15eeac267e8d7725e5a8b2c6507b677a285127134ce5a0b1638c6ea86",
-      "python/explore.py": "18b988eb8f9150cb5bd20fec988fe12d70f070c7dbf1da160b702355e1131a51",
+      "python/autonomy.py": "6d210a1e92d4cb5f0226e74b24f9b8ed982c16a26e97709faf7e9f185d4319e9",
+      "python/explore.py": "dcbace456906bc226d5535c70940911833f5a5926d253e6b9ae9f7178391f05d",
       "python/tof_geometry.py": "93c16a0f0e111e02ebd5257da89a9a200506b7886b051eff4d98cfdaadd234b8",
       "python/duck_kinematics.py": "b283c31249f4867a0b63f87e0fce5834bc684e8e84b779fa3a25abe13690d267",
       "python/odometry_tracker.py": "0f2e7f5f05a27a2043d2389553f6482a2acbff399003e7ac8e77674c201da0f9",
       "python/xgoduck_anchors.json": "19c8a4b906543988f7400beb4d73fe9651f8d640ec1cff5fa8205a955118443b",
       "python/models/xgoduck_robot_walk.xml": "e7375dfa446913e1f13bb7c05755b7451919ee1a369c9307910a90e7b07301e2",
       "assets/autonomy-ui.js": "7ccc570063c751b2e5293c5607982a606ddfbbbe48f761dd5e79501acf0d9719",
-      "tests/test_autonomy.py": "2bde1f64f7d1268dd55775cd14a92bb647905c72c96067b9a18e518140dd7a34",
-      "tests/test_explore.py": "28a64d200f03ab49de353c32fb47bfb8798e9673b39fc81e68c08c9f4f7e1179",
+      "tests/test_autonomy.py": "8f55c7303eddb3ab93a2f9811d9e28ad569e5cc2419b3bdf9a6e61a4688a47a0",
+      "tests/test_explore.py": "4e8482eb5fb0252895019b209b2c9fa48575e766fa9c4ec9c526fed4f0dfe32b",
       "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
       "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
-      "docs/free-exploration.md": "80c7be360c1dae4bc9a79e39067e7f2fa75b7f66d422676c322f8f8fea507195"
+      "docs/free-exploration.md": "a53216f470eca2450d9fd20e86c09268e1987456ba2885b85ea4edb9ed8e8214"
     }
   }
 }

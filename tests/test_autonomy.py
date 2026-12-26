@@ -161,6 +161,12 @@ class AutonomyTest(unittest.TestCase):
                         'expected the explorer to command a move')
         self.assertEqual(self.controller.input_source, 'autonomy')
 
+    def test_head_targets_from_the_brain_reach_the_controller(self):
+        self.manager.set_mode(EXPLORE)
+        self.tick(0.05, 50)
+        self.assertTrue(any(abs(v) > 0.01 for v in self.controller.head),
+                        'the explorative look/wander states should animate the head')
+
     def test_fault_hold_stops_exploration_and_releases_motion(self):
         self.manager.set_mode(EXPLORE)
         self.controller.fault_hold = True

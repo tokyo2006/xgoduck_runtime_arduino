@@ -1,5 +1,23 @@
 # XGO Duck AI 更新记录 / Changelog
 
+## 未发布 · 自由探索（P0 基础 + P1）
+
+### 中文
+
+- 新增 XGO Duck 自己的 MJCF 头/腿正运动学、50 Hz 接触里程计和 `/api/odometry`。
+- ToF 改为 15 Hz；8×8 深度可投影到躯干坐标、去除地面，并保留确认障碍与 1.5 s 记忆。
+- 新增「自由探索」：行走模式下用 ToF 避障、目标选择、新鲜度网格和能量控制自主走动，带转头张望、环顾等头部小动作。
+- 摇杆/手柄/手机驾驶舱可暂停并自动接回；语音动作、坐下、故障、低电或明确停止会结束探索。新增 `/api/autonomy`、`Duck.SetAutonomy`、`Duck.GetAutonomy` 和电脑/手机开关。
+- 仍需上板做里程计/ToF 方向与 15 Hz 的实机验收；详见 `docs/free-exploration.md`。
+
+### English
+
+- Added XGO Duck's own MJCF forward kinematics, 50 Hz contact odometry and `/api/odometry`.
+- ToF now runs at 15 Hz; the 8x8 depth frame is projected into the trunk frame, floor returns are removed, and confirmed obstacles are remembered for 1.5 s.
+- Added Free exploration: in standing walk mode it wanders using ToF avoidance, goal selection, a novelty grid and an energy budget, with head-only looks, surveys and other small gestures.
+- Web/mobile joysticks and a gamepad pause and resume it; voice actions, sitting, faults, low battery or an explicit stop end it. Added `/api/autonomy`, Duck.SetAutonomy/GetAutonomy and desktop/mobile buttons.
+- On-robot validation of odometry, ToF orientation and the 15 Hz rate is still required; see `docs/free-exploration.md`.
+
 ## 0.3.10 · 2026-12-08
 
 ### 中文
