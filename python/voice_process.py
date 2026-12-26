@@ -12,12 +12,24 @@ import threading
 import time
 import urllib.request
 import urllib.parse
+from battery_report import battery_percent
 from binding_prompt import BINDING_SAMPLE_RATE, binding_pcm
 from custom_emotions import default_emotions_dir, load_wav_pcm16_mono, resolve_emotion_wav_path
 from voice_application import application_type
 from app_paths import DATA, PRIVATE, VENDOR, private_directory
 from voice_config import VoiceConfig, wake_profile
 from local_ipc import JsonServer, request
+
+
+def _battery_snapshot(port, token):
+    """读一次电量给 self.get_device_status 用；失败返回空。"""
+    try:
+        motion = request(port, token, '/state').get('motion') or {}
+        battery = dict(motion.get('battery') or {})
+        battery['percent'] = battery_percent(battery.get('voltage_v'))
+        return battery
+    except Exception:
+        return {}
 
 
 def push_client_id():
@@ -429,6 +441,7 @@ class Runtime:
             provisioned_bound=self.onboarding.bound, **audio_options,
             send_wake_word_data=False, auto_start_chat=False, ambient_sound={'enabled': False},
             reminder_url=reminder_base(cfg),
+            battery_provider=lambda: _battery_snapshot(self.motion_port, self.token),
             audio=dict(output_sample_rate=16000, input_device=input_index, output_device=output_index,
                        input_channels=channels, input_latency=.32, output_latency=.5, prebuffer_ms=360, aec_ref_delay_ms=600),
             wakeword=dict(wakeword, interrupt_playback=True), wake_phrase=wake_phrase,
