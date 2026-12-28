@@ -8,6 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'python'))
 from autonomy import AutonomyManager, EXPLORE, OFF
+from explore import ExploreCommand
 from tof_geometry import Sample
 
 
@@ -256,3 +257,76 @@ class AutonomyTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ScriptedBrain:
+    def __init__(self, commands):
+        self.commands = iter(commands)
+
+    def step(self, dt, pose, obstacle):
+        return next(self.commands)
+
+    def notify_blocked(self, side=None):
+        pass
+
+
+class FeedbackEventsTest(unittest.TestCase):
+    def test_exploration_emits_spoken_cue_events(self):
+        now = 100.0
+        controller = FakeController(lambda: now)
+        access = FakeAccess(controller)
+        tof = FakeToF()
+        odom = FakeOdometry(lambda: now)
+        events = []
+        commands = [
+            ExploreCommand(0.0, 0.0, 0.0, 'rest', None, 0.8, 'idle'),
+            ExploreCommand(0.0, 0.0, 0.0, 'look', None, 0.8, 'idle'),
+            ExploreCommand(0.0, 0.0, 0.3, 'wander', (1.0, 0.0), 0.8, 'blocked'),
+            ExploreCommand(0.0, 0.0, 0.3, 'turn', None, 0.8, 'blocked'),
+            ExploreCommand(0.0, 0.0, 0.0, 'look', None, 0.8, 'arrived'),
+        ]
+        manager = AutonomyManager(
+            controller, access, tof, odom, clock=lambda: now,
+            brain_factory=lambda: ScriptedBrain(commands), tof_warmup_s=0,
+            feedback=events.append)
+        manager.set_mode(EXPLORE)
+        for _ in range(len(commands)):
+            now += 0.05
+            tof.seq += 1
+            manager._step()
+        now += 0.5
+        manager.stop('user stopped')
+        self.assertEqual(events, ['start', 'rest', 'wake', 'blocked', 'arrived', 'stop'])
+
+
+class VoiceFeedbackTextTest(unittest.TestCase):
+    def test_exploration_feedback_lines_are_localized_and_validated(self):
+        from voice_process import FEEDBACK_LINES, feedback_line
+        self.assertIn('探索', feedback_line('cn', 'start'))
+        self.assertIn('obstacle', feedback_line('en', 'blocked'))
+        self.assertEqual(feedback_line('cn', 'stop'), '好的，停止探索。')
+        with self.assertRaises(ValueError):
+            feedback_line('cn', 'not-an-event')
+        for event in FEEDBACK_LINES:
+            for language in ('cn', 'en'):
+                path = ROOT / 'python/assets/autonomy' / f'{event}-{language}.wav'
+                self.assertTrue(path.is_file(), str(path))
+                self.assertGreater(path.stat().st_size, 2000)
+
+    def test_feedback_route_fails_closed_without_voice_runtime(self):
+        import threading
+        from types import SimpleNamespace
+        from voice_process import Runtime
+        runtime = object.__new__(Runtime)
+        runtime.config = SimpleNamespace(get=lambda: {'language': 'cn'})
+        runtime.app = runtime.loop = runtime.gate = None
+        runtime.audio_ready = False
+        runtime._feedback_lock = threading.Lock()
+        runtime._feedback_at = 0.0
+        result = runtime.dispatch('POST', '/feedback', {'event': 'start'})
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['reason'], 'voice_not_ready')
+        with self.assertRaises(ValueError):
+            runtime.dispatch('POST', '/feedback', {'event': 'not-an-event'})
+        with self.assertRaises(ValueError):
+            runtime.dispatch('POST', '/feedback', {'event': 'start', 'extra': 1})

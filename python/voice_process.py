@@ -51,6 +51,28 @@ def reminder_wake(item):
     """`[reminder] <id> <text>`: the server looks the spoken line up by id."""
     return f"[reminder] {item.get('id')} {item.get('text', '')}".strip()
 
+
+# Short spoken feedback for autonomous exploration.  These lines reuse the
+# voice service's normal TTS path and are only queued while the chat is idle.
+FEEDBACK_LINES = {
+    'start': {'cn': '出发探索啦。', 'en': 'Starting free exploration.'},
+    'blocked': {'cn': '前面有障碍，我换个方向。', 'en': 'There is an obstacle ahead. I will turn around.'},
+    'rest': {'cn': '我有点累了，休息一下。', 'en': 'I am a little tired. I will rest for a moment.'},
+    'wake': {'cn': '休息好了，继续探索。', 'en': 'I feel rested. Let us keep exploring.'},
+    'arrived': {'cn': '到啦，再找个地方。', 'en': 'I have arrived. Let me find another spot.'},
+    'resume': {'cn': '我继续探索啦。', 'en': 'I am exploring again.'},
+    'stop': {'cn': '好的，停止探索。', 'en': 'Stopping free exploration.'},
+    'tilt': {'cn': '站得不太稳，我先停一下。', 'en': 'I am leaning too far. I will stop for now.'},
+    'interrupted': {'cn': '我先停一下。', 'en': 'I will stop for now.'},
+}
+
+
+def feedback_line(language, event):
+    if not isinstance(event, str) or event not in FEEDBACK_LINES:
+        raise ValueError('unknown exploration feedback event')
+    text = FEEDBACK_LINES[event].get(language or 'cn') or FEEDBACK_LINES[event]['cn']
+    return text
+
 from audio_devices import CaptureGain, Volume, device_identity, prepare_capture, prepare_portaudio, select_audio, usb_audio_cards
 from onboarding import Onboarding, ota_url
 from speech_mouth import SpeechMouthPublisher
@@ -93,6 +115,8 @@ class Runtime:
         self._emotion_cancelled_upto_id = 0
         self._emotion_offline_session = None
         self._emotion_offline_active = 0
+        self._feedback_lock = threading.Lock()
+        self._feedback_at = 0.0
 
     def update(self, **values):
         with self.info_lock:
@@ -515,6 +539,51 @@ class Runtime:
             self.audio_ready = False
             self.next_attempt = time.monotonic() + 5
 
+    def queue_feedback(self, event):
+        """Play one short local exploration line without opening a chat session.
+
+        Local WAVs are required on purpose: routing feedback through the chat
+        TTS path leaves the microphone listening and the assistant then answers
+        its own prompt.  The normal emotion-audio path does not do that.
+        """
+        text = feedback_line(self.config.get().get('language', 'cn'), event)
+        app, loop = self.app, self.loop
+        if app is None or loop is None or not self.audio_ready:
+            return {'ok': False, 'reason': 'voice_not_ready', 'text': text}
+        audio = getattr(app, 'audio', None)
+        sounds = getattr(app, 'duck_sounds', None)
+        previous = getattr(sounds, 'last', None)
+        ours = (isinstance(previous, dict)
+                and str(previous.get('kind') or '').startswith('explore:'))
+        audio_busy = audio is not None and not audio.is_playback_idle()
+        if (getattr(app, 'state', None) not in ('idle', 'listening')
+                or (audio_busy and not ours)
+                or (self.gate is not None and self.gate.busy())):
+            return {'ok': False, 'reason': 'voice_busy', 'text': text}
+        language = self.config.get().get('language', 'cn')
+        path = Path(__file__).resolve().parent / 'assets' / 'autonomy' / f'{event}-{language}.wav'
+        if not path.is_file():
+            return {'ok': False, 'reason': 'prompt_missing', 'text': text}
+        now = time.monotonic()
+        with self._feedback_lock:
+            if now - self._feedback_at < 0.1:
+                return {'ok': False, 'reason': 'feedback_throttled', 'text': text}
+            self._feedback_at = now
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self.play_emotion_wav(str(path), label='explore:' + event), loop)
+            result = future.result(timeout=2.5)
+        except Exception as exc:
+            print('[voice] exploration feedback failed:', event, type(exc).__name__, exc,
+                  flush=True)
+            return {'ok': False, 'reason': 'playback_error', 'text': text}
+        if not isinstance(result, dict) or not result.get('ok'):
+            return {'ok': False,
+                    'reason': result.get('reason', 'unavailable') if isinstance(result, dict) else 'unavailable',
+                    'text': text}
+        return {'ok': True, 'queued': True, 'text': text,
+                'mode': result.get('mode'), 'label': 'explore:' + event}
+
     def dispatch(self, method, path, body):
         if method == 'GET' and path == '/status':
             return self.status()
@@ -527,6 +596,10 @@ class Runtime:
         if method == 'POST' and path == '/battery-warning':
             self.bench.play_battery_warning(reminder=body.get('reminder') is True)
             return {'ok': True}
+        if method == 'POST' and path == '/feedback':
+            if not isinstance(body, dict) or set(body) != {'event'}:
+                raise ValueError('Expected {event: start|blocked|rest|wake|arrived|resume|stop|tilt|interrupted}.')
+            return self.queue_feedback(body.get('event'))
         if method == 'POST' and path == '/duck-call':
             kind = body.get('kind')
             DuckSoundPlayer.validate(kind)

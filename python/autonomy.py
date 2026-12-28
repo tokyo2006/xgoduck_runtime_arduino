@@ -39,7 +39,7 @@ EXPLORE_TILT_STOP_DEG = 25.0   # earlier than the controller's 55-degree fall de
 
 class AutonomyManager:
     def __init__(self, controller, access, tof, odometry, *, clock=time.monotonic,
-                 tick=0.05, brain_factory=None, tof_warmup_s=2.0):
+                 tick=0.05, brain_factory=None, tof_warmup_s=2.0, feedback=None):
         self.controller = controller
         self.access = access
         self.tof = tof
@@ -47,6 +47,8 @@ class AutonomyManager:
         self.clock = clock
         self.tick_s = float(tick)
         self.tof_warmup_s = float(tof_warmup_s)
+        self._feedback = feedback if callable(feedback) else None
+        self._feedback_at = {}
         self._brain_factory = brain_factory or (lambda: ExploreBrain(seed=None))
         self._lock = access.lock                    # controller RLock, recursive
         self.mode = OFF
@@ -231,6 +233,25 @@ class AutonomyManager:
         self._last_tick = None
         self._last_odometry_generation = None
 
+    # -- optional spoken feedback ---------------------------------------
+    def _emit_feedback(self, event):
+        """Queue a short user-facing cue; never let feedback affect motion."""
+        if self._feedback is None:
+            return
+        now = self.clock()
+        gap = {'blocked': 12.0, 'arrived': 8.0, 'rest': 0.8, 'wake': 0.8,
+               'start': 0.3, 'stop': 0.3, 'resume': 0.8, 'tilt': 0.5,
+               'interrupted': 0.5}.get(event, 1.0)
+        last = self._feedback_at.get(event)
+        if last is not None and now - last < gap:
+            return
+        self._feedback_at[event] = now
+        try:
+            self._feedback(event)
+        except Exception as exc:
+            print('[autonomy] feedback unavailable:', event, type(exc).__name__, exc,
+                  flush=True)
+
     # -- explicit mode change --------------------------------------------
     def _warm_tof(self):
         """Wake the on-demand ToF monitor and give it a moment for its first frame.
@@ -299,6 +320,7 @@ class AutonomyManager:
             c.web_time = time.monotonic()
             self._last_tick = now
             print('[autonomy] explore start', flush=True)
+            self._emit_feedback('start')
             return self.status()
 
     def _stop_locked(self, reason):
@@ -320,6 +342,14 @@ class AutonomyManager:
         self._resume_after = None
         self.last_reason = reason or 'stopped'
         print('[autonomy] explore stop:', self.last_reason, flush=True)
+        if self.last_reason == 'shutdown':
+            pass
+        elif self.last_reason in ('user stopped', 'manual stop', 'cockpit stop'):
+            self._emit_feedback('stop')
+        elif self.last_reason.startswith('exploration tilt guard'):
+            self._emit_feedback('tilt')
+        else:
+            self._emit_feedback('interrupted')
         self.last_command = None
         self.obstacles.reset()
         self._last_tof_seq = None
@@ -461,6 +491,7 @@ class AutonomyManager:
                     return
                 dt = 0.0 if self._last_tick is None else min(MAX_DT, max(0.0, now - self._last_tick))
                 self._last_tick = now
+                previous_state, previous_gate = self.last_state, self.last_gate
                 cmd = self.brain.step(dt, sample.pose, obstacle)
                 if cmd.state != self.last_state:
                     print('[autonomy] state', cmd.state, 'energy', round(cmd.energy, 2),
@@ -468,6 +499,14 @@ class AutonomyManager:
                           'goal', (None if cmd.goal is None else [round(cmd.goal[0], 2),
                                                                    round(cmd.goal[1], 2)]),
                           flush=True)
+                if previous_state == 'rest' and cmd.state != 'rest':
+                    self._emit_feedback('wake')
+                if cmd.state == 'rest' and previous_state != 'rest':
+                    self._emit_feedback('rest')
+                if cmd.gate == 'blocked' and previous_gate != 'blocked':
+                    self._emit_feedback('blocked')
+                if cmd.gate == 'arrived' and previous_gate != 'arrived':
+                    self._emit_feedback('arrived')
                 self.last_state, self.last_goal = cmd.state, cmd.goal
                 self.last_gate, self.last_energy = cmd.gate, cmd.energy
                 self.last_command = [round(cmd.vx, 4), 0.0, round(cmd.wz, 4)]
@@ -475,6 +514,7 @@ class AutonomyManager:
                                 head=list(cmd.head), source='autonomy')
                 if isinstance(out, dict) and out.get('forward_blocked'):
                     self.brain.notify_blocked()
+                    self._emit_feedback('blocked')
                     self.last_gate = 'blocked'
                 return
 
@@ -522,6 +562,7 @@ class AutonomyManager:
         self._last_tick = now
         self.last_reason = 'resumed after manual input'
         print('[autonomy] resumed after', reason, flush=True)
+        self._emit_feedback('resume')
         if sample is not None:
             obstacle = self.obstacles.summary(sample)
             self.last_obstacle = obstacle

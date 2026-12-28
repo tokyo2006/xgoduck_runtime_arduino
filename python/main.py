@@ -131,7 +131,30 @@ tof = ToFMonitor(retry=1., interval=1 / 15)
 avoidance = ForwardAvoidance(tof, settings_path=DATA / 'obstacle-avoidance.json')
 controller.attach_forward_avoidance(avoidance)
 odometry = OdometryTracker(controller)
-autonomy = AutonomyManager(controller, access, tof, odometry)
+
+_AUTONOMY_FEEDBACK_SOUNDS = {
+    'start': 'greet', 'blocked': 'inquire', 'rest': 'coo', 'wake': 'chirp',
+    'arrived': 'wheee', 'resume': 'chirp', 'stop': 'peck',
+    'tilt': 'alarm', 'interrupted': 'alarm',
+}
+
+def autonomy_feedback(event):
+    """Optional spoken exploration cue; never blocks the autonomy worker."""
+    def run():
+        try:
+            result = request(voice_port, token, '/feedback', {'event': event}, timeout=3.0)
+            if result.get('ok'):
+                return
+            # If the chat/TTS path is not ready, a local duck call is still a
+            # useful non-verbal cue when that path is available.
+            if result.get('reason') == 'voice_not_ready':
+                request(voice_port, token, '/duck-call',
+                        {'kind': _AUTONOMY_FEEDBACK_SOUNDS.get(event, 'chirp')}, timeout=12)
+        except (OSError, ValueError) as exc:
+            print(f'[autonomy] voice feedback unavailable ({event}): {exc}', flush=True)
+    threading.Thread(target=run, name='autonomy-feedback', daemon=True).start()
+
+autonomy = AutonomyManager(controller, access, tof, odometry, feedback=autonomy_feedback)
 access.autonomy = autonomy
 bridge_recovery = BridgeRecovery(controller, {
     'duck_state': controller.receive,
@@ -225,6 +248,17 @@ def autonomy_status():
 
 def odometry_status():
     return odometry.status()
+
+def voice_feedback(http_request: Request, body: dict):
+    require_cockpit(http_request)
+    if not isinstance(body, dict) or set(body) != {'event'}:
+        raise HTTPException(400, 'Expected {event}.')
+    try:
+        return request(voice_port, token, '/feedback', {'event': body.get('event')}, timeout=4.0)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError as exc:
+        raise HTTPException(503, 'Voice feedback is unavailable.') from exc
 
 def autonomy_set(request: Request, body: dict):
     require_cockpit(request)
@@ -357,6 +391,7 @@ ui.expose_api('POST', '/api/emotions/reload', custom_emotions_reload)
 ui.expose_api('GET', '/api/tof/status', tof_status)
 ui.expose_api('POST', '/api/tof/avoidance', tof_avoidance)
 ui.expose_api('GET', '/api/voice/status', voice.status)
+ui.expose_api('POST', '/api/voice/feedback', voice_feedback)
 register_voice_region(ui, voice, voice_config)
 ui.expose_api('POST', '/api/mode', mode)
 ui.expose_api('POST', '/api/heading-hold', heading_hold)

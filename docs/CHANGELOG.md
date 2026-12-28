@@ -10,6 +10,7 @@
 - 摇杆/手柄/手机驾驶舱可暂停并自动接回；语音动作、坐下、故障、低电或明确停止会结束探索。新增 `/api/autonomy`、`Duck.SetAutonomy`、`Duck.GetAutonomy` 和电脑/手机开关。
 - 完成首轮板端调试：ToF 15 Hz 实测、启动时重试缺省传感器、静止偏航零偏估计、JSON 中的无穷大障碍距离修复；详见 `docs/free-exploration.md`。
 - 实机跌倒后收紧默认上限为 0.12 m/s、0.35 rad/s，增加 25° 探索倾角保护和障碍反应转向限幅，并缩小行走时头部张望幅度。收紧后 8/20/60 秒连续探索通过；2 分钟尝试在 80 秒和 55 秒仍跌倒，均按恢复状态安全停机。
+- 探索关键事件（开始、受阻、休息、到达、恢复、停止、倾角保护）增加中文/英文本地语音短句；语音聊天忙时跳过，语音服务不可用时回退本地鸭叫。
 
 ### English
 
@@ -19,6 +20,7 @@
 - Web/mobile joysticks and a gamepad pause and resume it; voice actions, sitting, faults, low battery or an explicit stop end it. Added `/api/autonomy`, Duck.SetAutonomy/GetAutonomy and desktop/mobile buttons.
 - First board debugging: measured 15 Hz ToF, startup retry for an unanswered sensor, stationary yaw-bias estimation and a strict-JSON fix for infinite obstacle distance; see `docs/free-exploration.md`.
 - After on-board falls, lowered defaults to 0.12 m/s and 0.35 rad/s, added a 25-degree exploration tilt guard and a steering cap for obstacle reactions, and reduced walking-time head glances. 8/20/60-second runs pass after tightening; 2-minute attempts still fell at 80 s and 55 s and stopped safely on recovery.
+- Added local Chinese/English spoken cues for exploration events (start, blocked, rest, wake, arrived, resume, stop, tilt/interrupted); they are skipped while voice chat is busy and fall back to a local duck sound if voice audio is not ready.
 
 ## 0.3.10 · 2026-12-08
 

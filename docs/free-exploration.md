@@ -36,11 +36,45 @@ XGO Duck 在站稳的 `policy` 模式下，用头部 VL53L5CX 8×8 ToF、腿部�
 - 关闭时清零前进/转向和头部目标；保留平衡与舵机扭矩。`Duck.Stop` 同样会结束探索。
 - 自由探索还带轻量的站立小动作：转头张望、环顾、伸懒腰、抖毛、点头摇摆、打喷嚏，
   以及低头休息。XGO 的策略没有身体姿态输入，所以这些只用头部动作表达；
-  不会驱动腿，也不播放额外音效。
+  不会驱动腿。
 - 首版不含地图、踢球、抚摸、抱起检测、坐姿打盹；也不使用头部 IMU（本次几何用测到的
   颈部/头部关节角 + 躯干重力即可，头部 IMU 的孔位已在 XGO 模型里）。
 - 头部张望时 ToF 也会跟着转；障碍投影始终用**实测**头部角度，所以转头不会把旧的
   前方结论当成当前安全。
+
+## 语音反馈
+
+探索过程会用语音合成播报少量关键事件，只在语音聊天空闲时发送，语音正在聊天或播报时会跳过，避免打断对话：
+
+| 事件 | 中文播报 |
+| --- | --- |
+| 开始探索 | 出发探索啦。 |
+| 前进被障碍拦下 | 前面有障碍，我换个方向。 |
+| 能量低、进入休息 | 我有点累了，休息一下。 |
+| 休息结束 | 休息好了，继续探索。 |
+| 到达目标 | 到啦，再找个地方。 |
+| 手动接管后自动接回 | 我继续探索啦。 |
+| 明确停止探索 | 好的，停止探索。 |
+| 倾角保护或其他安全中断 | 站得不太稳，我先停一下。 / 我先停一下。 |
+
+`blocked` 至少间隔 12 s、`arrived` 至少间隔 8 s，其余状态变化各有短间隔，避免重复播报。
+这些播报使用仓库内置的中/英文短句 WAV（`python/assets/autonomy/`，由 macOS 系统语音合成），
+走语音进程的本地音频路径，不经过 LLM、也不会打开新的语音会话；若语音服务尚未就绪，会尝试
+用本地鸭叫作非语言提示。调试时可调用：
+
+```http
+POST /api/voice/feedback
+X-Duck-Cockpit: 1
+Content-Type: application/json
+
+{"event":"start"}
+```
+
+可用 event：`start / blocked / rest / wake / arrived / resume / stop / tilt / interrupted`。
+
+通过语音说「停下来」时，语音助手应调用 `Duck.Stop`；该工具已把「同时结束自由探索」写入说明，
+对应 `start_action` 路径会执行 `autonomy.stop('voice action')`。**这要求语音会话在线、先唤醒并让
+语音助手正确识别为停止意图**；语音离线或被禁用时不能保证网络语音能到达机器人。
 
 ## API / MCP
 
@@ -50,6 +84,7 @@ GET  /api/autonomy          -> {mode, armed, active, suspended, suspended_reason
                                 obstacle, odometry, ...}
 POST /api/autonomy          {"mode": "explore" | "off"}
                              header: X-Duck-Cockpit: 1 (same-origin write guard)
+POST /api/voice/feedback    {"event": "start"|...}  (debug/test cue)
 
 MCP Duck.SetAutonomy(mode="explore" | "off")
 MCP Duck.GetAutonomy()
