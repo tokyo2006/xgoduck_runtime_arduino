@@ -34,6 +34,7 @@ OFF = 'off'
 RESUME_GRACE_S = 1.0
 TOF_POLL_S = 0.05
 MAX_DT = 0.25
+EXPLORE_TILT_STOP_DEG = 25.0   # earlier than the controller's 55-degree fall detector
 
 
 class AutonomyManager:
@@ -377,8 +378,13 @@ class AutonomyManager:
             return 'low battery'
         if status.get('fault_hold') or status.get('bridge_recovery'):
             return 'motion feedback is interrupted'
-        if (status.get('recovery') or {}).get('phase') != 'walk':
+        recovery = status.get('recovery') or {}
+        if recovery.get('phase') != 'walk':
             return 'recovery is active'
+        angle = recovery.get('angle_deg')
+        if (isinstance(angle, (int, float)) and not isinstance(angle, bool)
+                and math.isfinite(angle) and angle >= EXPLORE_TILT_STOP_DEG):
+            return 'exploration tilt guard: %.1f deg' % angle
         if status.get('action_preparation', {}).get('active'):
             return 'action preparation is active'
         if any((status.get(k) or {}).get('active') for k in

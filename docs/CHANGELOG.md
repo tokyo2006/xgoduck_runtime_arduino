@@ -9,7 +9,7 @@
 - 新增「自由探索」：行走模式下用 ToF 避障、目标选择、新鲜度网格和能量控制自主走动，带转头张望、环顾等头部小动作。
 - 摇杆/手柄/手机驾驶舱可暂停并自动接回；语音动作、坐下、故障、低电或明确停止会结束探索。新增 `/api/autonomy`、`Duck.SetAutonomy`、`Duck.GetAutonomy` 和电脑/手机开关。
 - 完成首轮板端调试：ToF 15 Hz 实测、启动时重试缺省传感器、静止偏航零偏估计、JSON 中的无穷大障碍距离修复；详见 `docs/free-exploration.md`。
-- 仍需在清空场地做 2–3 分钟连续行走与逐格 ToF/转向标定；首次较长跑动曾跌倒，管理器按恢复状态停机。
+- 实机跌倒后收紧默认上限为 0.12 m/s、0.35 rad/s，增加 25° 探索倾角保护和障碍反应转向限幅，并缩小行走时头部张望幅度。收紧后 8/20/60 秒连续探索通过；2 分钟尝试在 80 秒和 55 秒仍跌倒，均按恢复状态安全停机。
 
 ### English
 
@@ -18,7 +18,7 @@
 - Added Free exploration: in standing walk mode it wanders using ToF avoidance, goal selection, a novelty grid and an energy budget, with head-only looks, surveys and other small gestures.
 - Web/mobile joysticks and a gamepad pause and resume it; voice actions, sitting, faults, low battery or an explicit stop end it. Added `/api/autonomy`, Duck.SetAutonomy/GetAutonomy and desktop/mobile buttons.
 - First board debugging: measured 15 Hz ToF, startup retry for an unanswered sensor, stationary yaw-bias estimation and a strict-JSON fix for infinite obstacle distance; see `docs/free-exploration.md`.
-- A clean-area 2–3 minute walk and per-zone ToF/turn calibration are still required; the first longer run fell and the manager stopped on recovery.
+- After on-board falls, lowered defaults to 0.12 m/s and 0.35 rad/s, added a 25-degree exploration tilt guard and a steering cap for obstacle reactions, and reduced walking-time head glances. 8/20/60-second runs pass after tightening; 2-minute attempts still fell at 80 s and 55 s and stopped safely on recovery.
 
 ## 0.3.10 · 2026-12-08
 

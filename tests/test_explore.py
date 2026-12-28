@@ -80,6 +80,15 @@ class ExploreBrainTest(unittest.TestCase):
         self.assertGreater(out.wz, 0.0)
         self.assertEqual(out.gate, 'reacting')
 
+    def test_reaction_steering_is_clamped_to_the_turn_limit(self):
+        brain = wander_brain(goal=(4.0, 0.0))
+        brain.max_turn = 0.35
+        brain.wander_wz = 0.34
+        out = brain.step(0.05, (0, 0, 0), Obstacle(0.30, 1.0, 0.0))
+        self.assertEqual(out.gate, 'reacting')
+        self.assertLessEqual(out.wz, brain.max_turn + 1e-9)
+        self.assertGreater(out.wz, 0.0)
+
     def test_pivot_first_when_goal_is_far_off_bearing(self):
         brain = wander_brain(goal=(0.0, 3.0))     # 90 degrees to the left
         out = brain.step(0.05, (0, 0, 0), CLEAR)

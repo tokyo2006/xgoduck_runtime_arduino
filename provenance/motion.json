@@ -1078,19 +1078,19 @@
     },
     "note": "XGO geometry differs from Microduck; geometry and foot anchors are derived from the XGO model. The brain is a reduced Python implementation focused on free exploration.",
     "sha256": {
-      "python/autonomy.py": "02c17318941b8df3dcb3efb0c70582f697b5bc6a888ccb7621c499affe89f7c3",
-      "python/explore.py": "dcbace456906bc226d5535c70940911833f5a5926d253e6b9ae9f7178391f05d",
+      "python/autonomy.py": "d6b829bfffea1e40364d733a42f1c0321a7888c1088efd470d0a75b5a738895e",
+      "python/explore.py": "46ac53c2d5d6f0b3922185ba9e9424206320174f14dd9ef680be5c0cbb2877a2",
       "python/tof_geometry.py": "93c16a0f0e111e02ebd5257da89a9a200506b7886b051eff4d98cfdaadd234b8",
       "python/duck_kinematics.py": "b283c31249f4867a0b63f87e0fce5834bc684e8e84b779fa3a25abe13690d267",
       "python/odometry_tracker.py": "107f6f738a226735f1142948fc60a4e3a89112dd3310f4df48bec9d9b6b55da5",
       "python/xgoduck_anchors.json": "19c8a4b906543988f7400beb4d73fe9651f8d640ec1cff5fa8205a955118443b",
       "python/models/xgoduck_robot_walk.xml": "e7375dfa446913e1f13bb7c05755b7451919ee1a369c9307910a90e7b07301e2",
       "assets/autonomy-ui.js": "7ccc570063c751b2e5293c5607982a606ddfbbbe48f761dd5e79501acf0d9719",
-      "tests/test_autonomy.py": "a466232b912462bc6cbfb5c05759399613c40968ca4efc433da7e3328d3297a7",
-      "tests/test_explore.py": "4e8482eb5fb0252895019b209b2c9fa48575e766fa9c4ec9c526fed4f0dfe32b",
+      "tests/test_autonomy.py": "6db6f12f70d66dec68c92f1f2199e2b843c26988d602b5774ed8fd9289e47eaa",
+      "tests/test_explore.py": "56fc8c6eb65c007f67783ee757de79fd27b330748a0a9b524b443daba0f86e86",
       "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
       "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
-      "docs/free-exploration.md": "aaf2dd229b86fee8989ef0073607be2b86156c92a1f24370d75608cd5f82e086"
+      "docs/free-exploration.md": "0fbd2a8882d4a6ca66c7b7cca8894e34e1308d766d741d240324a574ef975006"
     }
   }
 }

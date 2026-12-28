@@ -42,8 +42,9 @@ VISIT_CAP = 60.0
 # XGO Duck can walk at 0.08 m/s (see the measured voice moves); keep autonomy
 # below the ordinary 0.2 m/s manual limit.  The legacy ToF guard stays in
 # front of these commands as a second, independent hard stop.
-DEFAULT_MAX_SPEED = 0.16
-DEFAULT_MAX_TURN = 0.5
+DEFAULT_MAX_SPEED = 0.12
+DEFAULT_MAX_TURN = 0.35
+PIVOT_BEFORE_WALK_RAD = 0.35
 
 REST_ENTER_ENERGY = 0.20
 REST_EXIT_ENERGY = 0.55
@@ -355,16 +356,16 @@ class ExploreBrain:
                 self.glance_in = self.rng.uniform(0.35, 0.7)
                 self.head = _clamp_head((
                     0.0,
-                    self.rng.uniform(-0.25, 0.08),
-                    self.rng.uniform(-0.65, 0.65),
-                    (self.rng.uniform(-0.25, 0.25) if self.rng.random() < 0.3 else 0.0),
+                    self.rng.uniform(-0.18, 0.05),
+                    self.rng.uniform(-0.40, 0.40),
+                    (self.rng.uniform(-0.10, 0.10) if self.rng.random() < 0.3 else 0.0),
                 ))
             else:
                 self.glance_in = self.rng.uniform(1.5, 3.5)
                 self.head = _clamp_head((
                     0.0,
-                    self.rng.uniform(-0.15, 0.05),
-                    max(-0.45, min(0.45, 0.6 * wz)),
+                    self.rng.uniform(-0.10, 0.03),
+                    max(-0.35, min(0.35, 0.5 * wz)),
                     0.0,
                 ))
 
@@ -537,15 +538,18 @@ class ExploreBrain:
                                   'arrived', head=(0.0, 0.0, 0.0, 0.0))
 
         delta = _wrap(math.atan2(dy, dx) - pose[2])
-        pivoting = abs(delta) > 0.7
+        pivoting = abs(delta) > PIVOT_BEFORE_WALK_RAD
         if pivoting:
             self.wander_wz = 0.9 * self.max_turn * (1.0 if delta > 0 else -1.0)
         else:
-            self.wander_wz = max(-self.max_turn, min(self.max_turn, 1.2 * delta))
+            self.wander_wz = max(-self.max_turn, min(self.max_turn, 0.8 * delta))
         approach = max(0.3, min(1.0, distance / GOAL_SLOW_M))
         base_vx = 0.0 if pivoting else self.wander_vx * approach
 
         vx, wz, gate = self._gate(base_vx, self.wander_wz, obstacle, pose)
+        # Reaction steering was allowed to add up to 0.6 rad/s on top of the
+        # normal correction; never exceed the stated whole-system turn cap.
+        wz = max(-self.max_turn, min(self.max_turn, wz))
         if self.state != 'wander':
             # A hard stop switched us to turn-away.
             self.cmd = (vx, 0.0, wz)
@@ -565,7 +569,7 @@ class ExploreBrain:
         self._head_wander_proc(dt, wz)
         # Rhythmic head bob while walking, like the official brain. It is
         # added to the glance target rather than replacing it.
-        bob = 0.08 * math.sin(math.tau * 2.2 * self.t_state) if vx > 0.02 else 0.0
+        bob = 0.05 * math.sin(math.tau * 2.2 * self.t_state) if vx > 0.02 else 0.0
         head = _clamp_head((self.head[0], self.head[1] + bob, self.head[2], self.head[3]))
         self.cmd = (vx, 0.0, wz)
         return ExploreCommand(vx, 0.0, wz, 'wander', self.goal, self.energy, gate,

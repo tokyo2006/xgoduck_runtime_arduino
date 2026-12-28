@@ -162,6 +162,14 @@ class AutonomyTest(unittest.TestCase):
                         'expected the explorer to command a move')
         self.assertEqual(self.controller.input_source, 'autonomy')
 
+    def test_excessive_tilt_stops_exploration_before_the_fall_detector(self):
+        self.manager.set_mode(EXPLORE)
+        self.controller.recovery['angle_deg'] = 26.0
+        self.tick()
+        self.assertEqual(self.manager.mode, OFF)
+        self.assertEqual(self.controller.input_source, 'web')
+        self.assertIn('tilt guard', self.manager.last_reason)
+
     def test_head_targets_from_the_brain_reach_the_controller(self):
         self.manager.set_mode(EXPLORE)
         self.tick(0.05, 50)
