@@ -30,6 +30,7 @@ class FakeController:
         self.kick_until = 0.0
         self.pick_active = False
         self._active_emotion = None
+        self.twist = [0.0, 0.0, 0.0]
 
     def _roulade_on(self, now):
         return False
@@ -83,6 +84,37 @@ class OdometryTrackerTest(unittest.TestCase):
         self.c.feedback.enabled = True
         self.c.mode = 'shadow'
         self.assertFalse(self.t._read_input().ready)
+
+    def test_tilted_gravity_does_not_turn_the_integrated_pose_yaw(self):
+        self.c.filtered['grav'] = [0.2, 0.3, -0.93]
+        self.t._consume(self.t._read_input())
+        st = self.t.status()
+        self.assertAlmostEqual(st['yaw'], 0.0, places=6)
+
+    def test_stationary_gyro_bias_is_learned_and_does_not_rotate_the_pose(self):
+        self.c.filtered['gyro_rad'] = [0.0, 0.0, 0.0115]   # stable residual, ~0.66 deg/s
+        for _ in range(250):
+            self.now += 0.02
+            self.c.feedback.seq += 1
+            inp = self.t._read_input()
+            self.assertIsNotNone(inp)
+            self.assertTrue(inp.stationary)
+            self.t._consume(inp)
+        st = self.t.status()
+        self.assertLess(abs(st['yaw']), 0.01)
+        self.assertGreater(st['yaw_bias_dps'], 0.5)
+
+    def test_commanded_turn_is_never_learned_as_gyro_bias(self):
+        self.c.filtered['gyro_rad'] = [0.0, 0.0, 0.5]
+        self.c.twist = [0.0, 0.0, 0.2]
+        for _ in range(30):
+            self.now += 0.02
+            self.c.feedback.seq += 1
+            inp = self.t._read_input()
+            self.assertFalse(inp.stationary)
+            self.t._consume(inp)
+        self.assertLess(abs(self.t.status()['yaw_bias_dps']), 1e-6)
+        self.assertGreater(self.t.status()['yaw'], 0.2)
 
     def test_manual_odometry_exposes_a_continuous_pose(self):
         m = ManualOdometry(clock=lambda: self.now)

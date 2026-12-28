@@ -134,7 +134,7 @@ static void reset() {
 int main() {
   reset(); tofTask(nullptr,nullptr,nullptr);
   assert(tofSnapshot.state==TOF_ABSENT && sim.begins==0 && tofSnapshot.seq==0);
-  assert(sim.now==10); // No sensor: no initialization or long retry loop.
+  assert(sim.now>=2000 && sim.now<=2100); // No sensor: bounded two-second presence retry only.
   auto packet=readTof(); assert(packet.size()==292);
   TofPacket absent; memcpy(&absent,packet.data(),sizeof(absent));
   assert(absent.ageMs==UINT32_MAX && memcmp(absent.magic,"DTF1",4)==0);

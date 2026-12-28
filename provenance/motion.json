@@ -100,7 +100,7 @@
     "sketch/ip_matrix.h": "66b4e6760d0609df313e9a80c31f6a5508e2caf00cde3bd9e1f6d73c93709144",
     "sketch/sketch.ino": "50b4f264ef6fb3393be4e287d8ca5ce0f6513d25059877f9469fba4660cec8b7",
     "sketch/sketch.yaml": "a1c693c8aa7108bb9f25999edfa6a22343d84dc00de911ba4f394056fce4f924",
-    "sketch/tof_sensor.h": "673a71ee5bf420985fe68a53380cd1919492d867d05345382f8f57272e947c88",
+    "sketch/tof_sensor.h": "e2c88bd003c64fcff20b0579ab0df47c5f8de4274abf02db51d8b920494df9e7",
     "sketch/uart_fifo.h": "90ed76314fe73c522bb0c1984f12168ef89349458cb0e2d861a05e6b4ecb5fd8",
     "tools/prepare-bridge.py": "2f225f785df03f98ae399b66aff7c7a3d4a13a91b836b71691498edd4da04e15",
     "assets/panel-language.js": "4bb7c54107d415583c3e7793834afbae4d35fdb6aeb04567c377c363a9539bcd",
@@ -1078,19 +1078,19 @@
     },
     "note": "XGO geometry differs from Microduck; geometry and foot anchors are derived from the XGO model. The brain is a reduced Python implementation focused on free exploration.",
     "sha256": {
-      "python/autonomy.py": "6d210a1e92d4cb5f0226e74b24f9b8ed982c16a26e97709faf7e9f185d4319e9",
+      "python/autonomy.py": "02c17318941b8df3dcb3efb0c70582f697b5bc6a888ccb7621c499affe89f7c3",
       "python/explore.py": "dcbace456906bc226d5535c70940911833f5a5926d253e6b9ae9f7178391f05d",
       "python/tof_geometry.py": "93c16a0f0e111e02ebd5257da89a9a200506b7886b051eff4d98cfdaadd234b8",
       "python/duck_kinematics.py": "b283c31249f4867a0b63f87e0fce5834bc684e8e84b779fa3a25abe13690d267",
-      "python/odometry_tracker.py": "0f2e7f5f05a27a2043d2389553f6482a2acbff399003e7ac8e77674c201da0f9",
+      "python/odometry_tracker.py": "107f6f738a226735f1142948fc60a4e3a89112dd3310f4df48bec9d9b6b55da5",
       "python/xgoduck_anchors.json": "19c8a4b906543988f7400beb4d73fe9651f8d640ec1cff5fa8205a955118443b",
       "python/models/xgoduck_robot_walk.xml": "e7375dfa446913e1f13bb7c05755b7451919ee1a369c9307910a90e7b07301e2",
       "assets/autonomy-ui.js": "7ccc570063c751b2e5293c5607982a606ddfbbbe48f761dd5e79501acf0d9719",
-      "tests/test_autonomy.py": "8f55c7303eddb3ab93a2f9811d9e28ad569e5cc2419b3bdf9a6e61a4688a47a0",
+      "tests/test_autonomy.py": "a466232b912462bc6cbfb5c05759399613c40968ca4efc433da7e3328d3297a7",
       "tests/test_explore.py": "4e8482eb5fb0252895019b209b2c9fa48575e766fa9c4ec9c526fed4f0dfe32b",
       "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
       "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
-      "docs/free-exploration.md": "a53216f470eca2450d9fd20e86c09268e1987456ba2885b85ea4edb9ed8e8214"
+      "docs/free-exploration.md": "aaf2dd229b86fee8989ef0073607be2b86156c92a1f24370d75608cd5f82e086"
     }
   }
 }

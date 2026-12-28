@@ -116,7 +116,8 @@ class AutonomyTest(unittest.TestCase):
         self.odometry = FakeOdometry(lambda: self.now)
         self.manager = AutonomyManager(
             self.controller, self.access, self.tof, self.odometry,
-            clock=lambda: self.now, brain_factory=lambda: self._brain())
+            clock=lambda: self.now, brain_factory=lambda: self._brain(),
+            tof_warmup_s=0)
 
     @staticmethod
     def _brain():
@@ -167,6 +168,15 @@ class AutonomyTest(unittest.TestCase):
         self.assertTrue(any(abs(v) > 0.01 for v in self.controller.head),
                         'the explorative look/wander states should animate the head')
 
+    def test_status_is_strict_json_safe_with_a_clear_unbounded_corridor(self):
+        import json
+        self.manager.set_mode(EXPLORE)
+        self.tick(0.05, 30)
+        st = self.manager.status()
+        self.assertIsNotNone(st['obstacle'])
+        self.assertIsNone(st['obstacle']['ahead_m'])
+        json.dumps(st, allow_nan=False)
+
     def test_fault_hold_stops_exploration_and_releases_motion(self):
         self.manager.set_mode(EXPLORE)
         self.controller.fault_hold = True
@@ -216,6 +226,17 @@ class AutonomyTest(unittest.TestCase):
         self.tof.seq = 0
         self.tick(0.05, 40, fresh_tof=False)
         self.assertFalse(any(command[0][0] > 0 for command in self.controller.commands))
+
+    def test_first_start_waits_for_a_warming_and_then_a_stale_tof(self):
+        fresh = self.tof.status()
+        starting = dict(fresh, state='starting', fresh=False, seq=0)
+        stale = dict(fresh, fresh=False, seq=0)
+        seq = iter([starting, stale, fresh, fresh])
+        self.tof.status = lambda: next(seq)
+        self.manager.tof_warmup_s = 0.5
+        started = self.manager.set_mode(EXPLORE)
+        self.assertEqual(started['mode'], EXPLORE)
+        self.assertEqual(self.controller.input_source, 'autonomy')
 
     def test_manual_gamepad_armed_blocks_start(self):
         class Pad:

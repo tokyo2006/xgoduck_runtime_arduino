@@ -20,6 +20,7 @@ The manager never calls the MCU or the Bridge directly.
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 import threading
 import time
 
@@ -37,13 +38,14 @@ MAX_DT = 0.25
 
 class AutonomyManager:
     def __init__(self, controller, access, tof, odometry, *, clock=time.monotonic,
-                 tick=0.05, brain_factory=None):
+                 tick=0.05, brain_factory=None, tof_warmup_s=2.0):
         self.controller = controller
         self.access = access
         self.tof = tof
         self.odometry = odometry
         self.clock = clock
         self.tick_s = float(tick)
+        self.tof_warmup_s = float(tof_warmup_s)
         self._brain_factory = brain_factory or (lambda: ExploreBrain(seed=None))
         self._lock = access.lock                    # controller RLock, recursive
         self.mode = OFF
@@ -187,10 +189,14 @@ class AutonomyManager:
                 reason=self.last_reason, state=self.last_state,
                 goal=list(self.last_goal) if self.last_goal else None,
                 energy=self.last_energy, gate=self.last_gate,
-                obstacle=(dict(ahead_m=self.last_obstacle.ahead_m,
-                               age_s=self.last_obstacle.age_s,
-                               away=self.last_obstacle.away)
-                          if self.last_obstacle is not None else None),
+                obstacle=(dict(
+                    ahead_m=(self.last_obstacle.ahead_m
+                             if math.isfinite(self.last_obstacle.ahead_m) else None),
+                    age_s=(self.last_obstacle.age_s
+                           if math.isfinite(self.last_obstacle.age_s) else None),
+                    away=(self.last_obstacle.away
+                          if math.isfinite(self.last_obstacle.away) else None))
+                    if self.last_obstacle is not None else None),
                 tof_age_ms=(None if self.last_tof_at is None else
                             max(0.0, now - self.last_tof_at) * 1000.0),
                 odometry=self.odometry.status(),
@@ -225,11 +231,40 @@ class AutonomyManager:
         self._last_odometry_generation = None
 
     # -- explicit mode change --------------------------------------------
+    def _warm_tof(self):
+        """Wake the on-demand ToF monitor and give it a moment for its first frame.
+
+        The monitor sleeps when no page is watching.  A single status() only
+        starts its worker; without this wait the first click after idle would
+        always be rejected as 'ToF has no data yet'.
+        """
+        if self.tof_warmup_s <= 0:
+            return
+        deadline = time.monotonic() + self.tof_warmup_s
+        while True:
+            try:
+                snapshot = self.tof.status()
+            except Exception:
+                snapshot = None
+            problem = self._tof_problem_from(snapshot)
+            if not problem:
+                return
+            # Wait for the monitor's first frame, for a stale frame to refresh
+            # after its lease slept, or for a reconnect.  Hard sensor faults and
+            # malformed snapshots fail immediately instead of stalling the click.
+            if not isinstance(snapshot, dict) or snapshot.get('state') not in (
+                    'starting', 'initializing', 'ranging', 'unavailable'):
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+
     def set_mode(self, mode):
         if mode in ('stop', 'off', 'disable', None):
             return self.stop('user stopped')
         if mode != EXPLORE:
             raise ValueError('mode must be explore or off')
+        self._warm_tof()
         with self._lock:
             if self.mode == EXPLORE:
                 return self.status()

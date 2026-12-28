@@ -34,6 +34,7 @@ class _Input:
     head: tuple
     ready: bool
     reason: str
+    stationary: bool = False
 
 
 class OdometryTracker:
@@ -52,6 +53,7 @@ class OdometryTracker:
         self.last_update = None
         self.last_seq = None
         self._yaw = 0.0
+        self._yaw_bias = 0.0
         self._last_t = None
         self._reset_pending = True
         self._stop = threading.Event()
@@ -70,7 +72,8 @@ class OdometryTracker:
                         generation=self.generation,
                         x=sample.pose[0], y=sample.pose[1], yaw=sample.pose[2],
                         z=sample.trunk_height_m, age_ms=age * 1000.0,
-                        anchor_foot=self.odometry.anchor_foot, samples=len(self.history))
+                        anchor_foot=self.odometry.anchor_foot, samples=len(self.history),
+                        yaw_bias_dps=math.degrees(self._yaw_bias))
 
     def latest(self):
         with self._lock:
@@ -154,8 +157,18 @@ class OdometryTracker:
                     reason = 'IMU has no valid sample'
             head_idx = (10, 11, 12, 13)  # servo IDs 30-33 in MOTOR_IDS order
             head = tuple(math.radians(fb.angles[i]) for i in head_idx)
+            # A zero command does not prove the robot is still (the policy
+            # can balance or drift), but it does mean we are not commanding a
+            # turn.  Bias adaptation is allowed only then, with a sanity cap
+            # on the observed rate and no heading-hold correction.
+            twist = getattr(c, 'twist', None)
+            heading = getattr(c, 'heading', None)
+            stationary = (twist is not None and len(twist) == 3
+                          and all(abs(float(v)) <= 1e-9 for v in twist)
+                          and not (heading is not None
+                                   and abs(float(getattr(heading, 'correction', 0.0))) > 1e-9))
             return _Input(fb.seq, tuple(fb.angles), tuple(filt['grav']), tuple(filt['gyro_rad']),
-                          now, head, ready, reason)
+                          now, head, ready, reason, stationary)
 
     def _run(self):
         while not self._stop.is_set():
@@ -198,13 +211,27 @@ class OdometryTracker:
             gyro = inp.gyro_rad
             denom = g[1]*g[1] + g[2]*g[2]
             if denom > 0.01 and dt > 0:
-                self._yaw -= (gyro[1]*g[1] + gyro[2]*g[2]) / denom * dt
+                raw_rate = -(gyro[1]*g[1] + gyro[2]*g[2]) / denom
+                # The 2026-12-14 gyro zero is only accurate to about 0.6 deg/s
+                # on this Duck; over a minute that becomes an obvious heading
+                # error.  While standing with no commanded twist, average the
+                # measured yaw rate into a slow bias estimate.  Large rates
+                # (being picked up / pushed) are rejected, and commanded turns
+                # are excluded by the stationary gate in _read_input.
+                if inp.stationary and abs(raw_rate) < 0.20:
+                    alpha = min(1.0, dt / 0.5)
+                    self._yaw_bias += alpha * (raw_rate - self._yaw_bias)
+                    self._yaw += (raw_rate - self._yaw_bias) * dt
+                else:
+                    self._yaw += raw_rate * dt
             self._last_t = inp.now
             quat = qmul(qyaw(self._yaw), level_from_gravity(g))
             joints = angles_deg_to_official(inp.angles_deg)
             self.odometry.update(joints, quat)
             pos = self.odometry.position
-            sample = Sample(inp.now, (pos[0], pos[1], self.odometry.yaw), inp.head,
+            # qyaw * level can have a small Euler-yaw offset while the trunk
+            # is tilted; the integrated heading is the pose heading we want.
+            sample = Sample(inp.now, (pos[0], pos[1], self._yaw), inp.head,
                             g, pos[2])
             self.history.append(sample)
             self.last_sample = sample
@@ -258,7 +285,7 @@ class ManualOdometry:
         quat = qmul(qyaw(self._yaw), level_from_gravity(g))
         self.odometry.update(angles_deg_to_official(angles_deg), quat)
         pos = self.odometry.position
-        sample = Sample(t, (pos[0], pos[1], self.odometry.yaw), tuple(head), g, pos[2])
+        sample = Sample(t, (pos[0], pos[1], self._yaw), tuple(head), g, pos[2])
         self.history.append(sample)
         self.last_sample = sample
         self.ready = True
