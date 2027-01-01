@@ -38,6 +38,7 @@ async function setup(t,viewport={width:1100,height:900},locale='en-US',control=f
     if(url.pathname==='/api/servo/overcurrent-check')return reply({state:'checked',checked_ids:state.servoIds,low_thresholds:state.lowThresholds});
     if(url.pathname==='/api/command')return reply({ok:true});
     if(url.pathname==='/api/version')return reply({version:'0.3.4'});
+    if(url.pathname==='/api/version/latest')return reply({latest_version:'0.3.4',update_available:false});
     if(url.pathname==='/api/servo/enter'){state.mode='servo_debug';return reply({ok:true});}
     if(url.pathname==='/api/servo/exit'){state.mode='shadow';state.testSession=null;return reply({ok:true});}
     if(url.pathname==='/api/servo/test'){
@@ -304,6 +305,46 @@ test('Protection lists each servo and distinguishes mixed settings, missing repl
   assert.equal(await page.locator('#protection-readings-empty').innerText(),'No servos detected.');
 });
 
+test('Protection table toggles voltage and overcurrent independently for a single servo',async t=>{
+  const {page,state}=await setup(t,{width:390,height:844});
+  state.servoIds=[10,31];
+  await page.reload();
+  await page.locator('#scan:enabled').waitFor();
+  const table=page.locator('#protection-readings');
+  const rows=()=>table.locator('tbody tr').evaluateAll(trs=>trs.map(tr=>Array.from(tr.cells,cell=>cell.textContent)));
+  assert.deepEqual(await rows(),[
+    ['10','Enabled','Enabled','1.001'],
+    ['31','Disabled','Disabled','1.5015'],
+  ]);
+  // Disable overcurrent on ID 10 only
+  await table.locator('button[data-id="10"][data-field="overcurrent_protection"]').click();
+  await page.locator('#scan:enabled').waitFor();
+  assert.deepEqual(await rows(),[
+    ['10','Enabled','Disabled','1.001'],
+    ['31','Disabled','Disabled','1.5015'],
+  ]);
+  assert.equal(await page.locator('#overcurrent-protection-out').innerText(),'2 disabled');
+  assert.equal(await page.locator('#voltage-protection-out').innerText(),'1 enabled · 1 disabled');
+  assert.equal(await page.locator('#protection-message').innerText(),'ID 10 overcurrent protection disabled.');
+  // Enable voltage on ID 31 only in Chinese UI
+  await page.click('#language');
+  await table.locator('button[data-id="31"][data-field="voltage_protection"]').click();
+  await page.locator('#scan:enabled').waitFor();
+  assert.deepEqual(await rows(),[
+    ['10','已启用','已禁用','1.001'],
+    ['31','已启用','已禁用','1.5015'],
+  ]);
+  assert.equal(await page.locator('#voltage-protection-out').innerText(),'2 台启用');
+  assert.equal(await page.locator('#overcurrent-protection-out').innerText(),'2 台禁用');
+  assert.equal(await page.locator('#protection-message').innerText(),'ID 31 的电压保护已启用。');
+  const setCalls=state.calls.filter(c=>c.action?.startsWith('set_'));
+  assert.deepEqual(setCalls.map(c=>[c.action,c.target_id,c.protection_enabled]),[
+    ['set_overcurrent_protection',10,false],
+    ['set_voltage_protection',31,true],
+  ]);
+  assert.ok(await table.evaluate(el=>el.offsetWidth<=el.parentElement.clientWidth));
+});
+
 test('Control checks gains after all 15 are online and reports missing IMU calibration',async t=>{
   const {page,state}=await setup(t,{width:1180,height:850},'zh-CN',true);
   await page.waitForFunction(()=>document.getElementById('servos').textContent==='14/15');
@@ -319,9 +360,30 @@ test('Control checks gains after all 15 are online and reports missing IMU calib
   assert.match(await page.locator('#gain-check-text').innerText(),/ID 22 \(7 \/ 9\)/);
   assert.equal(await page.locator('#gain-check-warning a').getAttribute('href'),'/servo.html');
   assert.match(await page.locator('#imu-check-text').innerText(),/尚未保存标定/);
-  assert.equal(await page.locator('#imu-check-warning a').getAttribute('href'),'/calibrate.html');
+  assert.equal(await page.locator('#imu-check-warning a').getAttribute('href'),'/calibrate.html#imu-panel');
   assert.equal(state.calls.filter(call=>call.path==='/api/servo/gain-check').length,1);
   assert.ok(state.calls.every(call=>call.path!=='/api/imu-calibration'&&call.path!=='/api/servo'));
+});
+
+test('Control prompts for two-step IMU calibration when COD is present but Step 2 pitch scale is missing',async t=>{
+  const {page,state}=await setup(t,{width:1180,height:850},'zh-CN',true);
+  const dialog=page.locator('#imu-cod-dialog'),warning=page.locator('#imu-cod-warning');
+  assert.equal(await dialog.evaluate(d=>d.open),false);
+  assert.equal(await warning.isVisible(),false);
+  state.imuJob={calibrated:true,active:false,state:'idle',cod_needed:false,cod_usid:'1e22498ce1d3',pitch_calibrated:false};
+  await dialog.waitFor();
+  assert.equal(await dialog.evaluate(d=>d.open),true);
+  assert.match(await page.locator('#imu-cod-dialog-desc').innerText(),/两步 IMU 标定.*约 1 秒/);
+  assert.match(await page.locator('#imu-cod-text').innerText(),/缺第 2 步俯仰灵敏度/);
+  await page.locator('#imu-cod-later').click();
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await warning.isVisible(),true);
+  await page.click('#language');
+  assert.match(await page.locator('#imu-cod-text').innerText(),/Step 2 \(pitch gyroscope sensitivity\)/);
+  assert.equal(await dialog.evaluate(d=>d.open),false);
+  state.imuJob={calibrated:true,active:false,state:'idle',cod_needed:false,cod_usid:'1e22498ce1d3',pitch_calibrated:true};
+  await warning.waitFor({state:'hidden'});
+  assert.equal(await dialog.evaluate(d=>d.open),false);
 });
 
 test('Voltage help opens from the keyboard without sending motion shortcuts',async t=>{
@@ -377,7 +439,7 @@ test('Control warns about low current thresholds with only some servos online',a
   state.enabled=false;
   const warning=page.locator('#overcurrent-check-warning');
   await warning.waitFor();
-  assert.match(await warning.innerText(),/ID 10 \(1\.001 A\)、ID 31 \(1\.5015 A\)。建议设为 2 A/);
+  assert.match(await warning.innerText(),/ID 10 \(1\.001 A\)、ID 31 \(1\.5015 A\) 的过流保护阈值低于建议值 2 A。/);
   assert.doesNotMatch(await warning.innerText(),/ID 32/);
   assert.equal(await warning.locator('a').getAttribute('href'),'/servo.html#servo-protection');
   assert.equal(requested().length,1);
@@ -496,7 +558,10 @@ test('Installation diagram follows the selected housing and clears for an unassi
   for(const id of [14,24,34]){
     await page.locator('#joint-groups [data-id="'+id+'"]').click();
     await image.evaluate(img=>img.decode());
-    assert.equal(await image.getAttribute('src'),`cal-${id}-pose.svg`);
+    const src=new URL(await image.getAttribute('src'),page.url());
+    assert.equal(src.pathname,`/cal-${id}-pose.svg`);
+    const joint=require('../assets/calibrate-joints.json').joints[id];
+    assert.equal(src.searchParams.get('v'),joint.image_version??null);
     assert.match(await image.getAttribute('alt'),new RegExp('ID '+id+' '));
   }
   await select(page,1);
@@ -740,7 +805,7 @@ test('Chinese locale translates navigation, scan progress and runtime readback f
   assert.deepEqual(await page.locator('.gains-readback dt').allTextContents(),['当前舵机 ID','当前编码器值']);
   assert.equal(await page.locator('#read').innerText(),'重新读取');
   assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
-  assert.deepEqual(await page.locator('.nav a').allTextContents(),['控制','标定','舵机设置','语音交互驾驶舱','GitHub','Wiki','常见问题']);
+  assert.deepEqual(await page.locator('.nav a').allTextContents(),['控制','标定','舵机设置','语音交互驾驶舱','GitHub','Wiki 文档','版本升级 ↗','常见问题']);
   assert.equal(await restartHint.textContent(),'写入后断电重启，舵机会加载保存的 KP/KD。');
   assert.equal(await page.locator('#scan').textContent(),'扫描所有 ID');
   assert.equal(await page.locator('#scan-progress').getAttribute('aria-label'),'舵机扫描进度');

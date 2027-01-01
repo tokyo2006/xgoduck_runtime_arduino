@@ -199,8 +199,8 @@ def main():
         (tmp / "theirs").write_bytes(show(new_commit, path))
         result = subprocess.run(
             ["git", "merge-file", "-p", "--diff3",
-             "-L", "ours", "-L", "theirs", "-L", "base",
-             str(tmp / "ours"), str(tmp / "theirs"), str(tmp / "base")],
+             "-L", "ours", "-L", "base", "-L", "theirs",
+             str(tmp / "ours"), str(tmp / "base"), str(tmp / "theirs")],
             capture_output=True,
         )
         (ROOT / path).write_bytes(result.stdout)

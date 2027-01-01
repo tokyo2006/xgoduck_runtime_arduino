@@ -28,6 +28,42 @@
 - Fixed the look-and-turn-without-walking loop: slow XGO in-place alignment no longer consumes the 8-second goal patience, and a timeout is no longer reported as `arrived`. Obstacles now stop the walk and enter the in-place `turn` state instead of adding `wz` while moving; autonomy now gets the same twist smoothing as voice; limits are 0.10 m/s / 0.35 rad/s. Lateral falls remain unresolved.
 - Reworked exploration to the refined loop: a level-headed walk with a camera/VLM look comment about every 4 seconds; after 0.8 m stop for a left/right/up/down head scan and visual feedback before continuing; on obstacles stop and turn, and only after two turns still blocked take one short sidestep; removed random idle/rest states; run continues until explicit stop or safety. The first run lasted about 11 s without a lateral fall before a brief STM32-feedback outage stopped it safely; the complete hardware `observe` path was not reached yet.
 
+## 0.3.12 · 2026-12-31
+
+### 中文
+
+- 更新 XGO-Duck 行走模型，Duck 和 BD 均换用新版左右脚踢球模型，踢球时长调整为 0.6 秒。
+- IMU 标定新增俯仰灵敏度校准和视频引导，**建议升级后重新标定 IMU。**
+- Duck 可选快速标定或精准单舵机标定，新增 15 个舵机实拍图和默认姿势三视图。
+- Duck 驾驶舱新增倒立和退出按钮，驾驶舱和 9527 控制页均可查看新版本并前往升级。
+- 安装时自动补齐缺失的 SSH 主机密钥，SSH 开启失败时提示并继续安装。
+
+### English
+
+- Updated walking for XGO-Duck and both kick models for Duck and BD. Each kick lasts 0.6 seconds.
+- Added pitch sensitivity correction and video guidance to IMU calibration. **Recalibrate the IMU after upgrading.**
+- Duck now offers quick and precision single-servo calibration. Added photos for all 15 servos and three views of the default pose.
+- Duck can enter and exit a headstand from the cockpit. The cockpit and port 9527 control page show update notices and link to the installer.
+- The installer generates SSH host keys when none exist and continues with a warning if SSH cannot start.
+
+## 0.3.11 · 2026-12-27
+
+### 中文
+
+- 更新行走、起身和轮滑模型，新增倒立和轮滑起身。
+- 新增芯片级陀螺仪灵敏度修正，**建议重新标定 IMU。**
+- 新增 XGO-BD 机型、配套标定和语音延迟诊断。
+- 默认姿态软启动，IMU 自动恢复，修复串口死锁。
+- 手柄可自动重连并接管，蓝牙配网广播常开。
+
+### English
+
+- Updated walking, get-up and skating models. Added headstands and recovery on skates.
+- Added on-chip gyro sensitivity correction. **We recommend recalibrating the IMU after upgrading.**
+- Added XGO-BD support, calibration and voice latency diagnostics.
+- Added default pose soft start and IMU recovery. Fixed a serial deadlock.
+- Gamepads can reconnect and take control. Bluetooth setup stays on.
+
 ## 0.3.10 · 2026-12-08
 
 ### 中文

@@ -203,6 +203,121 @@ class BaselineTest(unittest.TestCase):
         self.assertTrue(reply['torque_off'])
         self.assertIsNone(self.c.guarded_servo_test)
 
+    def pose_frame(self, expected_mode=wire.HOLD, **feedback):
+        self.now += controller.CONTROL_PERIOD
+        self.feedback(**feedback)
+        self.c.bridge.notify.reset_mock()
+        self.c.step()
+        method, payload = self.c.bridge.notify.call_args.args
+        self.assertEqual(method, 'duck_command')
+        packet = wire.COMMAND.unpack(payload)
+        self.assertEqual(packet[4], expected_mode)
+        for sent, logged in zip(packet[7:], self.c.last_action):
+            self.assertAlmostEqual(sent, logged, delta=1e-5)  # Wire targets are float32.
+        return packet[7:]
+
+    def test_default_pose_scales_with_largest_angle_and_finishes_all_joints_together(self):
+        self.make_motion(enabled=False, synchronized_clock=True)
+        home = self.c.policy.default_deg
+        for delta, seconds in ((15., 1.), (75., 1.5), (120., 2.), (168., 2.)):
+            with self.subTest(delta=delta):
+                self.c.set_mode('off')
+                self.feedback(enabled=False)
+                self.access.web_mode('hold')
+                # The robot moved between the click and ARM. Use the actual ARM sample.
+                start = home.copy()
+                start[2] -= 12.
+                start[12] += delta
+                start[14] += 9.
+                prev = self.pose_frame(wire.ARM, enabled=False, angles=start)
+                self.assertEqual(list(prev), start)
+                frames = round(seconds / controller.CONTROL_PERIOD)
+                for i in range(1, frames + 1):
+                    if i == 12:
+                        self.access.web_mode('hold')  # A repeated click must not restart the ramp.
+                    point = self.pose_frame(angles=prev, targets=prev)
+                    progress = (start[12] - point[12]) / delta
+                    self.assertAlmostEqual((point[2] - start[2]) / 12., progress, places=5)
+                    self.assertAlmostEqual((start[14] - point[14]) / 9., progress, places=5)
+                    self.assertLessEqual(0., point[12])
+                    self.assertLess(point[12], prev[12])
+                    if i in (1, frames):
+                        self.assertLess(prev[12] - point[12], .01)
+                    if 2*i == frames:
+                        self.assertAlmostEqual(progress, .5)
+                    prev = point
+                self.assertEqual(list(prev), home)
+                self.assertEqual(list(self.pose_frame()), home)
+
+    def test_default_pose_from_policy_and_roller_change_use_measured_pose(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('policy')
+        self.c.set_mode('hold')
+        start = DEFAULT_DEG.copy()
+        start[3] = -120.
+        self.assertEqual(list(self.pose_frame(angles=start)), start)
+        for _ in range(20):
+            point = self.pose_frame(angles=start)
+        self.assertTrue(start[3] < point[3] < DEFAULT_DEG[3])
+        self.c.set_roller_mode(True)
+        self.assertEqual(self.pose_frame(angles=point), point)
+        self.c.command(mouth=18.)
+        self.assertEqual(self.pose_frame()[14], 18.)
+        self.c.command(mouth=0.)
+        for _ in range(100):
+            point = self.pose_frame()
+        self.assertEqual(list(point), self.c.roller_policy.default_deg)
+
+    def test_default_pose_does_not_catch_up_after_pause_or_survive_disarm(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('hold')
+        start = DEFAULT_DEG.copy()
+        start[12] = 160.
+        point = self.pose_frame(angles=start)
+        for _ in range(45):
+            point = self.pose_frame(angles=point, targets=point)
+        self.now += 2.
+        self.c.bridge.notify.reset_mock()
+        self.c.step()
+        self.c.bridge.notify.assert_not_called()
+        self.assertTrue(self.c.fault_hold)
+        resumed = self.pose_frame(angles=point, targets=point)
+        self.assertEqual(resumed, point)
+        self.assertLess(self.pose_frame(angles=resumed)[12], resumed[12])
+        self.c.set_mode('off')
+        self.pose_frame(wire.DISARM)
+        self.feedback(enabled=False)
+        self.c.set_mode('hold')
+        start[12] = -70.
+        self.assertEqual(list(self.pose_frame(wire.ARM, enabled=False, angles=start)), start)
+        self.assertLess(self.pose_frame(angles=start)[12], -69.)
+        self.pose_frame(wire.DISARM, imu_ok=False)
+        self.assertEqual(self.c.mode, 'shadow')
+        self.pose_frame(wire.DISARM, enabled=False)
+
+    def test_default_pose_resumes_from_last_accepted_target_after_command_loss(self):
+        self.make_motion(enabled=True, synchronized_clock=True)
+        self.c.set_mode('hold')
+        start = DEFAULT_DEG.copy()
+        start[12] = 168.
+        retained = self.pose_frame(angles=start)
+        for _ in range(40):
+            retained = self.pose_frame(angles=retained, targets=retained)
+        accepted = self.c.seq
+        # Feedback continues, but several consecutive outgoing commands are lost.
+        for tick in range(1, 9):
+            self.now += .02
+            self.feedback(angles=retained, targets=retained, command_seq=accepted,
+                          command_age_us=tick * 20000)
+            self.c.step()
+        self.assertTrue(self.c.fault_hold)
+        self.assertEqual(self.c.bridge_recovery, 'command')
+        self.feedback(angles=retained, targets=retained, command_seq=self.c.seq)
+        self.c.step()
+        self.assertIsNone(self.c.bridge_recovery)
+        self.assertEqual(self.pose_frame(angles=retained, targets=retained), retained)
+        self.assertLess(self.pose_frame(angles=retained, targets=retained)[12], retained[12])
+
     def test_calibration_pose_uses_hold_and_disarms_when_its_heartbeat_expires(self):
         self.make_motion(enabled=False, synchronized_clock=True)
         self.access.web_mode('calibrate')
@@ -840,23 +955,39 @@ class BaselineTest(unittest.TestCase):
                     self.assertFalse(self.c.heading.status()['active'])
 
     def test_real_kick_policies_suppress_travel_and_return_to_walking(self):
+        for profile in ('duck', 'bd'):
+            with self.subTest(profile=profile), patch.object(controller, 'load_robot_profile', return_value=profile):
+                self.check_kick_policies(profile)
+
+    def check_kick_policies(self, profile):
+        prefix = 'bd_models/' if profile == 'bd' else ''
         self.make_motion(enabled=True, synchronized_clock=True)
+        self.assertEqual(self.c.robot_profile, profile)
         self.c.set_mode('policy')
         self.c.step()
         for side in ('left', 'right'):
+            name = f'xgoduck_ballkick_{side}.onnx'
+            if profile == 'bd':
+                self.assertEqual(hashlib.sha256((ROOT / 'python' / prefix / name).read_bytes()).digest(),
+                                 hashlib.sha256((ROOT / 'python' / name).read_bytes()).digest())
             self.access.web_action('kick', side)
             self.finish_preparation()
             self.c.command(twist=[.2, 0., 0.])
             self.assertEqual(self.c.twist, [0., 0., 0.])
             self.c.step()
-            self.assertEqual(self.c.status()['active_model'], f'xgoduck_ballkick_{side}.onnx')
+            self.assertEqual(self.c.status()['active_model'], prefix + name)
             kick = self.c.status()[side + '_kick']
+            self.assertEqual(kick['seconds'], .6)
             self.assertEqual((kick['action_alpha'], kick['action_alpha_head'], kick['action_scale']),
                              (0.2, 0.2, 1.0))
-            self.now += .41
+            self.now += .59
             self.feedback()
             self.c.step()
-            self.assertEqual(self.c.status()['active_model'], 'xgoduck_walk.onnx')
+            self.assertEqual(self.c.status()['active_model'], prefix + name)
+            self.now += .02
+            self.feedback()
+            self.c.step()
+            self.assertEqual(self.c.status()['active_model'], prefix + 'xgoduck_walk.onnx')
 
     def test_web_sit_can_follow_voice_motion_without_a_mode_change(self):
         self.make_motion(enabled=True, synchronized_clock=True)
@@ -900,9 +1031,10 @@ class BaselineTest(unittest.TestCase):
         self.now += .25
         self.feedback()
         self.c.step()
+        self.access.heartbeat(101)
         self.access.tick()
         self.assertEqual(self.access.action['state'], 'running')
-        self.now += .16
+        self.now += controller.KICK_S - .24
         self.feedback()
         self.c.step()
         self.access.tick()
