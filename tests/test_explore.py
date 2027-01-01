@@ -95,6 +95,38 @@ class ExploreBrainTest(unittest.TestCase):
         self.assertEqual(out.vx, 0.0)
         self.assertGreater(out.wz, 0.0)
 
+    def test_slow_pivot_time_does_not_consume_goal_patience(self):
+        # XGO's in-place turn is slow; a 90-degree goal must not expire while
+        # the duck is still turning into its walking direction.
+        brain = wander_brain(goal=(0.0, 3.0))
+        yaw = 0.0
+        walked = False
+        for _ in range(400):
+            out = brain.step(0.05, (0.0, 0.0, yaw), CLEAR)
+            yaw += out.wz * 0.05
+            if out.vx > 0.0:
+                walked = True
+                break
+        self.assertTrue(walked, 'goal expired before the pivot finished')
+        self.assertGreater(out.vx, 0.0)
+        self.assertEqual(out.state, 'wander')
+
+    def test_small_bearing_error_walks_instead_of_pivoting(self):
+        # The upstream pivot threshold is 0.7 rad; a 0.5 rad goal is walkable.
+        brain = wander_brain(goal=(3.0 * math.cos(0.5), 3.0 * math.sin(0.5)))
+        out = brain.step(0.05, (0.0, 0.0, 0.0), CLEAR)
+        self.assertGreater(out.vx, 0.0)
+        self.assertEqual(out.gate, 'clear')
+
+    def test_patience_timeout_is_not_an_arrival(self):
+        brain = wander_brain(goal=(3.0, 0.0))
+        for _ in range(200):
+            out = brain.step(0.05, (0.0, 0.0, 0.0), CLEAR)
+            if out.state != 'wander':
+                break
+        self.assertEqual(brain.state, 'look')
+        self.assertNotEqual(out.gate, 'arrived')
+
     def test_patience_gives_up_and_looks_for_a_new_goal(self):
         brain = wander_brain(goal=(3.0, 0.0))
         for _ in range(200):

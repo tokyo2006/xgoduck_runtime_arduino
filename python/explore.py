@@ -44,7 +44,7 @@ VISIT_CAP = 60.0
 # front of these commands as a second, independent hard stop.
 DEFAULT_MAX_SPEED = 0.12
 DEFAULT_MAX_TURN = 0.35
-PIVOT_BEFORE_WALK_RAD = 0.35
+PIVOT_BEFORE_WALK_RAD = 0.7   # upstream value; XGO turns slowly, so pivot only for large errors
 
 REST_ENTER_ENERGY = 0.20
 REST_EXIT_ENERGY = 0.55
@@ -532,17 +532,27 @@ class ExploreBrain:
         if distance < self.best_left - GOAL_PROGRESS_M:
             self.best_left = distance
             self.progress_at = self.t_state
-        if distance < GOAL_REACHED_M or self.t_state - self.progress_at > GOAL_PATIENCE_S:
+        if distance < GOAL_REACHED_M:
             self._end_bout()
             return ExploreCommand(0.0, 0.0, 0.0, self.state, self.goal, self.energy,
                                   'arrived', head=(0.0, 0.0, 0.0, 0.0))
 
         delta = _wrap(math.atan2(dy, dx) - pose[2])
         pivoting = abs(delta) > PIVOT_BEFORE_WALK_RAD
+        # XGO's gait turns much slower than Microduck's.  Count only the
+        # walking part against the 8 s patience budget; otherwise a slow turn
+        # to a valid goal expires before the duck ever issues its first step.
+        if pivoting:
+            self.progress_at = self.t_state
+        elif self.t_state - self.progress_at > GOAL_PATIENCE_S:
+            self._end_bout()
+            return ExploreCommand(0.0, 0.0, 0.0, self.state, self.goal, self.energy,
+                                  'idle', head=(0.0, 0.0, 0.0, 0.0))
+
         if pivoting:
             self.wander_wz = 0.9 * self.max_turn * (1.0 if delta > 0 else -1.0)
         else:
-            self.wander_wz = max(-self.max_turn, min(self.max_turn, 0.8 * delta))
+            self.wander_wz = max(-self.max_turn, min(self.max_turn, 1.2 * delta))
         approach = max(0.3, min(1.0, distance / GOAL_SLOW_M))
         base_vx = 0.0 if pivoting else self.wander_vx * approach
 
