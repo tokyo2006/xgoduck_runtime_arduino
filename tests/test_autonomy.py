@@ -288,7 +288,7 @@ class FeedbackEventsTest(unittest.TestCase):
         manager = AutonomyManager(
             controller, access, tof, odom, clock=lambda: now,
             brain_factory=lambda: ScriptedBrain(commands), tof_warmup_s=0,
-            feedback=events.append)
+            feedback=lambda event, context: events.append(event))
         manager.set_mode(EXPLORE)
         for _ in range(len(commands)):
             now += 0.05
@@ -299,19 +299,28 @@ class FeedbackEventsTest(unittest.TestCase):
         self.assertEqual(events, ['start', 'rest', 'wake', 'blocked', 'arrived', 'stop'])
 
 
+class VoiceFeedbackWiringTest(unittest.TestCase):
+    def test_explore_prompt_is_sent_through_the_chat_and_returns_to_idle(self):
+        source = (ROOT / 'python/vendor/luwu_os/apps/voice_chat/application.py').read_text()
+        self.assertIn('"[explore]"', source)
+        self.assertIn('explore_cue', source)
+        self.assertIn('self.keep_listening = not explore_cue', source)
+        self.assertIn('app.start_chat(wake_word=prompt)', (ROOT / 'python/voice_process.py').read_text())
+
+
 class VoiceFeedbackTextTest(unittest.TestCase):
-    def test_exploration_feedback_lines_are_localized_and_validated(self):
-        from voice_process import FEEDBACK_LINES, feedback_line
-        self.assertIn('探索', feedback_line('cn', 'start'))
-        self.assertIn('obstacle', feedback_line('en', 'blocked'))
-        self.assertEqual(feedback_line('cn', 'stop'), '好的，停止探索。')
+    def test_exploration_prompts_are_localized_contextual_and_validated(self):
+        from voice_process import FEEDBACK_EVENTS, feedback_prompt
+        self.assertIn('0.32', feedback_prompt('cn', 'blocked', {'ahead_m': 0.32}))
+        self.assertIn('工具', feedback_prompt('cn', 'blocked', {'ahead_m': 0.32}))
+        self.assertIn('obstacle', feedback_prompt('en', 'blocked', {'ahead_m': 0.32}))
+        self.assertIn('50%', feedback_prompt('cn', 'rest', {'energy': 0.5}))
+        self.assertIn('not a user instruction', feedback_prompt('en', 'start'))
+        self.assertIn('[explore]', feedback_prompt('cn', 'start'))
+        self.assertEqual(set(FEEDBACK_EVENTS), {
+            'start', 'blocked', 'rest', 'wake', 'arrived', 'resume', 'stop', 'tilt', 'interrupted'})
         with self.assertRaises(ValueError):
-            feedback_line('cn', 'not-an-event')
-        for event in FEEDBACK_LINES:
-            for language in ('cn', 'en'):
-                path = ROOT / 'python/assets/autonomy' / f'{event}-{language}.wav'
-                self.assertTrue(path.is_file(), str(path))
-                self.assertGreater(path.stat().st_size, 2000)
+            feedback_prompt('cn', 'not-an-event')
 
     def test_feedback_route_fails_closed_without_voice_runtime(self):
         import threading
@@ -323,6 +332,7 @@ class VoiceFeedbackTextTest(unittest.TestCase):
         runtime.audio_ready = False
         runtime._feedback_lock = threading.Lock()
         runtime._feedback_at = 0.0
+        runtime._feedback_active = False
         result = runtime.dispatch('POST', '/feedback', {'event': 'start'})
         self.assertFalse(result['ok'])
         self.assertEqual(result['reason'], 'voice_not_ready')
@@ -330,3 +340,5 @@ class VoiceFeedbackTextTest(unittest.TestCase):
             runtime.dispatch('POST', '/feedback', {'event': 'not-an-event'})
         with self.assertRaises(ValueError):
             runtime.dispatch('POST', '/feedback', {'event': 'start', 'extra': 1})
+        with self.assertRaises(ValueError):
+            runtime.dispatch('POST', '/feedback', {'event': 'start', 'context': []})

@@ -138,15 +138,17 @@ _AUTONOMY_FEEDBACK_SOUNDS = {
     'tilt': 'alarm', 'interrupted': 'alarm',
 }
 
-def autonomy_feedback(event):
-    """Optional spoken exploration cue; never blocks the autonomy worker."""
+def autonomy_feedback(event, context=None):
+    """Ask the LLM for live exploration commentary; never block the worker."""
     def run():
         try:
-            result = request(voice_port, token, '/feedback', {'event': event}, timeout=3.0)
+            result = request(voice_port, token, '/feedback',
+                             {'event': event, 'context': dict(context or {})}, timeout=3.0)
             if result.get('ok'):
                 return
-            # If the chat/TTS path is not ready, a local duck call is still a
-            # useful non-verbal cue when that path is available.
+            # If the LLM/voice path is not ready, a local duck call is still a
+            # useful non-verbal cue when that path is available.  Busy voice
+            # (a real conversation) is left alone.
             if result.get('reason') == 'voice_not_ready':
                 request(voice_port, token, '/duck-call',
                         {'kind': _AUTONOMY_FEEDBACK_SOUNDS.get(event, 'chirp')}, timeout=12)
@@ -251,10 +253,12 @@ def odometry_status():
 
 def voice_feedback(http_request: Request, body: dict):
     require_cockpit(http_request)
-    if not isinstance(body, dict) or set(body) != {'event'}:
-        raise HTTPException(400, 'Expected {event}.')
+    if (not isinstance(body, dict) or 'event' not in body
+            or set(body) - {'event', 'context'}):
+        raise HTTPException(400, 'Expected {event, optional context}.')
     try:
-        return request(voice_port, token, '/feedback', {'event': body.get('event')}, timeout=4.0)
+        return request(voice_port, token, '/feedback',
+                       {'event': body.get('event'), 'context': body.get('context') or {}}, timeout=4.0)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except OSError as exc:

@@ -234,8 +234,8 @@ class AutonomyManager:
         self._last_odometry_generation = None
 
     # -- optional spoken feedback ---------------------------------------
-    def _emit_feedback(self, event):
-        """Queue a short user-facing cue; never let feedback affect motion."""
+    def _emit_feedback(self, event, context=None):
+        """Queue a live commentary cue; never let feedback affect motion."""
         if self._feedback is None:
             return
         now = self.clock()
@@ -247,7 +247,7 @@ class AutonomyManager:
             return
         self._feedback_at[event] = now
         try:
-            self._feedback(event)
+            self._feedback(event, dict(context or {}))
         except Exception as exc:
             print('[autonomy] feedback unavailable:', event, type(exc).__name__, exc,
                   flush=True)
@@ -320,7 +320,11 @@ class AutonomyManager:
             c.web_time = time.monotonic()
             self._last_tick = now
             print('[autonomy] explore start', flush=True)
-            self._emit_feedback('start')
+            context = {}
+            energy = getattr(self.brain, 'energy', None)
+            if isinstance(energy, (int, float)) and math.isfinite(energy):
+                context['energy'] = round(energy, 2)
+            self._emit_feedback('start', context)
             return self.status()
 
     def _stop_locked(self, reason):
@@ -347,9 +351,9 @@ class AutonomyManager:
         elif self.last_reason in ('user stopped', 'manual stop', 'cockpit stop'):
             self._emit_feedback('stop')
         elif self.last_reason.startswith('exploration tilt guard'):
-            self._emit_feedback('tilt')
+            self._emit_feedback('tilt', {'reason': self.last_reason})
         else:
-            self._emit_feedback('interrupted')
+            self._emit_feedback('interrupted', {'reason': self.last_reason})
         self.last_command = None
         self.obstacles.reset()
         self._last_tof_seq = None
@@ -499,12 +503,18 @@ class AutonomyManager:
                           'goal', (None if cmd.goal is None else [round(cmd.goal[0], 2),
                                                                    round(cmd.goal[1], 2)]),
                           flush=True)
+                obstacle_context = {}
+                if self.last_obstacle is not None:
+                    if math.isfinite(self.last_obstacle.ahead_m):
+                        obstacle_context['ahead_m'] = round(self.last_obstacle.ahead_m, 2)
+                    if math.isfinite(self.last_obstacle.away):
+                        obstacle_context['away'] = self.last_obstacle.away
                 if previous_state == 'rest' and cmd.state != 'rest':
-                    self._emit_feedback('wake')
+                    self._emit_feedback('wake', {'energy': round(cmd.energy, 2)})
                 if cmd.state == 'rest' and previous_state != 'rest':
-                    self._emit_feedback('rest')
+                    self._emit_feedback('rest', {'energy': round(cmd.energy, 2)})
                 if cmd.gate == 'blocked' and previous_gate != 'blocked':
-                    self._emit_feedback('blocked')
+                    self._emit_feedback('blocked', obstacle_context)
                 if cmd.gate == 'arrived' and previous_gate != 'arrived':
                     self._emit_feedback('arrived')
                 self.last_state, self.last_goal = cmd.state, cmd.goal
@@ -514,7 +524,7 @@ class AutonomyManager:
                                 head=list(cmd.head), source='autonomy')
                 if isinstance(out, dict) and out.get('forward_blocked'):
                     self.brain.notify_blocked()
-                    self._emit_feedback('blocked')
+                    self._emit_feedback('blocked', obstacle_context)
                     self.last_gate = 'blocked'
                 return
 
