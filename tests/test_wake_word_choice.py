@@ -26,7 +26,8 @@ class WakeWordChoiceTest(unittest.TestCase):
 
         self.assertEqual(phrase, '小鸭小鸭')
         self.assertEqual(Path(profile['model_path']).name, 'xiaoya.onnx')
-        self.assertEqual(profile.get('playback_threshold'), .5)
+        # 播放中打断的门槛高于待机（上游 0.3.11 为防 TTS 自触发提到 0.63）。
+        self.assertEqual(profile.get('playback_threshold'), .63)
 
     def test_auto_keeps_the_old_inference(self):
         self.assertEqual(wake_profile({'cloud_region': 'cn'})[0], '小鸭小鸭')

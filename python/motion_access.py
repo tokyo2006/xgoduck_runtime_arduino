@@ -6,7 +6,8 @@ from collections import deque
 import threading
 import time
 import uuid
-from controller import ACTION_PREPARE_TIMEOUT_S, BRIDGE_RECOVERY_REASON, ROLLER_YAW_LIMIT, ROULADE_S
+from controller import ACTION_PREPARE_TIMEOUT_S, BRIDGE_RECOVERY_REASON, KICK_S, ROLLER_YAW_LIMIT, ROULADE_S
+from robot_profile import DEFAULT_PROFILE, validate_robot_profile
 from recovery import Recovery
 from speech_mouth import OUTPUT_HZ, SpeechMouthMotion
 from motion_feedback import (LEG_IDS, HEAD_IDS, MOUTH_ID, SERVO_IDS,
@@ -143,6 +144,8 @@ class MotionAccess:
             reason = '鸭子趴倒、倾斜或姿态未知，请先完成站立。'
         elif (status.get('pick') or {}).get('active') or (status.get('roulade') or {}).get('active'):
             reason = '鸭子正在执行抓取或翻滚，请等待动作结束。'
+        elif (status.get('headstand') or {}).get('active'):
+            reason = '鸭子正在执行倒立，请先退出倒立。'
         elif ((sitstand.get('active') and not seated_head)
               or any((status.get(name) or {}).get('active') for name in ('left_kick', 'right_kick'))):
             reason = '鸭子正在执行坐站或踢腿，请等待动作结束。'
@@ -176,7 +179,7 @@ class MotionAccess:
                 return {'ok': False, 'reason': 'voice session ended'}
             if session != self.voice_session:
                 self.cancel('voice session changed')
-                self.speech_mouth.reset()
+                self.speech_mouth.reset_voice()
                 self.remote_sequences.clear()
                 self.remote_forward_stopped.clear()
                 self.remote_directions.clear()
@@ -222,7 +225,7 @@ class MotionAccess:
             if spec is None or spec.uses_mouth:
                 ids += (MOUTH_ID,)
             return ids
-        if kind in ('roulade', 'sit', 'left_kick', 'right_kick'):
+        if kind in ('roulade', 'headstand', 'sit', 'left_kick', 'right_kick'):
             return LEG_IDS + HEAD_IDS + ((MOUTH_ID,) if self.controller.mouth else ())
         ids = LEG_IDS
         if kind == 'stand':
@@ -259,6 +262,17 @@ class MotionAccess:
                     or session != self.voice_session or self.clock() - self.voice_seen > .8):
                 raise ValueError('voice session ended or heartbeat is stale')
             return self.speech_mouth.submit(session, utterance, sequence, points)
+
+    def duck_call_mouth(self, points):
+        with self.lock:
+            if not isinstance(points, list):
+                raise ValueError('invalid duck call mouth points')
+            if not points:
+                return self.speech_mouth.submit_duck_call([])
+            if (self.action and self.action['state'] == 'running'
+                    and self.action['kind'] in ('mouth', 'pick', 'roulade', 'stand', 'sit', 'left_kick', 'right_kick')):
+                return dict(ok=False, **self.speech_mouth.status())
+            return self.speech_mouth.submit_duck_call(points, status=self._lease_status())
 
     def web_mode(self, mode):
         if mode not in ('shadow', 'off', 'hold', 'policy', 'calibrate', 'servo_debug'):
@@ -316,6 +330,13 @@ class MotionAccess:
             self._manual_action_started()
             return result
 
+    def web_headstand(self, action='toggle'):
+        with self.lock:
+            self.speech_mouth.override('special action owns mouth')
+            result = self.controller.set_headstand(action)
+            self._manual_action_started()
+            return result
+
     def _manual_action_started(self):
         # The controller has accepted a local button press. Cancel old jobs
         # without stopping the special model the button just started.
@@ -342,6 +363,18 @@ class MotionAccess:
             self._retire_remote_directions()
             self.cancel('manual walking-model takeover')
             return result
+
+    def web_robot_profile(self, profile):
+        profile = validate_robot_profile(profile)
+        with self.lock:
+            if profile != getattr(self.controller, 'robot_profile', DEFAULT_PROFILE):
+                self.calibration_pose_deadline = None
+                self._release_cockpit()
+                self._stop_gamepad_travel()
+                self.speech_mouth.override('robot profile switch')
+                self._retire_remote_directions()
+                self.cancel('robot profile switch')
+        return self.controller.set_robot_profile(profile)
 
     def gamepad_action(self, kind):
         with self.lock:
@@ -384,7 +417,7 @@ class MotionAccess:
         if (not isinstance(controller_id, str) or not re.fullmatch(r'[a-f0-9]{24}', controller_id)
                 or type(sequence) is not int or not 0 < sequence < 2**53):
             raise ValueError('Invalid cockpit command sequence.')
-        if kind not in (*COCKPIT_ACTIONS, *COCKPIT_POSES, 'default_pose',
+        if kind not in (*COCKPIT_ACTIONS, *COCKPIT_POSES, 'default_pose', 'headstand', 'headstand_exit',
                         'begin', 'drive', 'release', 'stop', 'torque_off'):
             raise ValueError('Unknown cockpit action.')
         drive = kind in ('begin', 'drive')
@@ -418,12 +451,21 @@ class MotionAccess:
             if (c.input_source == 'gamepad' or self.gamepad and self.gamepad.enabled
                     or c.mode in ('calibrate', 'servo_debug')):
                 raise ValueError('Gamepad, calibration or servo setup owns motion.')
+            headstanding = c.headstand_active or (c.action_preparation or {}).get('name') == 'headstand'
+            # Exiting while inverted must not require standing upright. A delayed
+            # exit is a no-op and must never toggle the robot back into a headstand.
+            if headstanding and kind in ('headstand_exit', 'stop'):
+                self.web_headstand('stop')
+            if kind == 'headstand_exit':
+                return {'ok': True}
             if kind == 'stop':
                 autonomy = getattr(self, 'autonomy', None)
                 if autonomy is not None:
                     autonomy.stop('cockpit stop')
                 self._stop_motion('stopped in cockpit')
                 return {'ok': True}
+            if headstanding:
+                raise ValueError('鸭子正在执行倒立，请先退出倒立。')
             c._require_battery()
             held = self.cockpit_driver is not None
             if held and self.clock() >= self.cockpit_deadline:
@@ -477,6 +519,8 @@ class MotionAccess:
                     preempt_emotion=bool(drive and twist and any(twist)))
                 if not movement['movement_ready']:
                     raise ValueError(movement['movement_block_reason'])
+            if kind == 'headstand':
+                return dict(self.web_headstand('start'), ok=True)
             if drive:
                 if c.roller_mode:
                     twist = [twist[0], 0., max(-ROLLER_YAW_LIMIT, min(ROLLER_YAW_LIMIT, twist[2]))]
@@ -695,7 +739,7 @@ class MotionAccess:
                 duration = 1.
                 payload.update(head=[0.] * 4, mouth=0.)
             elif kind in ('left_kick', 'right_kick'):
-                duration = .4
+                duration = KICK_S
                 payload.update(head=[0.] * 4, mouth=0.)
             elif kind == 'custom_emotion':
                 em_spec = self.controller.custom_emotions.get(values.get('emotion_name'))
@@ -1082,6 +1126,8 @@ class MotionAccess:
                 c._stop_pick_locked()
                 self._stop_roulade()
                 c._stop_kick_locked()
+                if stop_manual:
+                    self.speech_mouth.override(reason, restore=False)
                 try:
                     if c.mode not in ('calibrate', 'servo_debug'):
                         c.command(twist=[0, 0, 0], mouth=0, source=c.input_source)
@@ -1092,7 +1138,8 @@ class MotionAccess:
             return {'ok': True}
 
     def _tick_speech_locked(self, status):
-        if self.voice_session is None or self.clock() - self.voice_seen > .8:
+        if self.speech_mouth.source != 'duck_call' and (
+                self.voice_session is None or self.clock() - self.voice_seen > .8):
             self.speech_mouth.override('voice unavailable')
         elif (self.action and self.action['state'] == 'running'
               and self.action['kind'] in ('mouth', 'pick', 'roulade', 'stand', 'sit', 'left_kick',

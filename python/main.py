@@ -1,3 +1,6 @@
+import asyncio
+import gc
+import json
 import threading
 import sys
 import os
@@ -17,7 +20,7 @@ from usb_startup import verify_usb_ready
 # opening Bridge without changing a manual selection on App restart.
 verify_usb_ready()
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 from arduino.app_utils import App
 from arduino.app_bricks.web_ui import WebUI
 from arduino.router_bridge import Bridge, DEFAULT_ADDRESS
@@ -28,11 +31,13 @@ from servo_feedback_log import ServoFeedbackLog
 from media_proxy import register_media
 from gamepad import register_gamepad
 from motion_access import MotionAccess
+from robot_profile import profile_info, validate_robot_profile
 from voice_config import VoiceConfig
 from voice_region import register_voice_region
 from voice_supervisor import VoiceSupervisor
 from local_ipc import JsonServer, request
 from app_paths import DATA, PRIVATE, ROOT
+from app_update import AppUpdates
 from mouth_ipc import MouthReceiver
 from tof_status import ToFMonitor
 from forward_avoidance import ForwardAvoidance
@@ -73,6 +78,8 @@ def voice_dispatch(method, path, body):
         return autonomy.set_mode(body.get('mode'))
     if method == 'POST' and path == '/speech-mouth':
         return access.speech(**body)
+    if method == 'POST' and path == '/duck-call-mouth':
+        return access.duck_call_mouth(**body)
     if method == 'POST' and path == '/cancel':
         return access.cancel('voice session suspended')
     if method == 'POST' and path == '/emotion/reaction':
@@ -231,6 +238,20 @@ def heading_hold(body: dict):
     try: return controller.set_heading_hold(body['enabled'])
     except (KeyError, ValueError) as exc: raise HTTPException(400, str(exc))
 
+def _json_default(value):
+    if hasattr(value, 'item'):
+        return value.item()
+    if hasattr(value, 'tolist'):
+        return value.tolist()
+    raise TypeError(f'Object of type {type(value).__name__} is not JSON serializable')
+
+def _json_response(data):
+    return Response(
+        content=json.dumps(data, ensure_ascii=False, allow_nan=False,
+                           separators=(',', ':'), default=_json_default).encode('utf-8'),
+        media_type='application/json',
+    )
+
 def command(body: dict):
     try: return access.web_command(**{k: v for k, v in body.items() if k != 'source'})
     except (TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
@@ -313,8 +334,14 @@ def imu_filtering(body: dict):
 def imu_calibration(body: dict):
     try:
         action = body.get('action', 'start')
-        if action == 'start': return controller.start_imu_calibration()
-        if action == 'reset': return controller.reset_imu_calibration()
+        if action == 'start':
+            return controller.start_imu_calibration(two_step=bool(body.get('two_step', False)))
+        if action == 'start_pitch':
+            return controller.start_imu_pitch_calibration()
+        if action == 'skip_pitch':
+            return controller.skip_imu_pitch_calibration()
+        if action == 'reset':
+            return controller.reset_imu_calibration()
         raise ValueError('unknown IMU calibration action')
     except (TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
 
@@ -329,6 +356,12 @@ def pick(_body: dict = None):
 def roulade(_body: dict = None):
     try: return access.web_action('roulade')
     except ValueError as exc: raise HTTPException(400, str(exc))
+
+def headstand(body: dict = None):
+    try:
+        action = (body or {}).get('action', 'toggle')
+        return access.web_headstand(action)
+    except (TypeError, ValueError) as exc: raise HTTPException(400, str(exc))
 
 def sitstand(body: dict):
     try: return access.web_sitstand(body['action'])
@@ -399,16 +432,99 @@ def servo_test(body: dict):
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(400, str(exc))
 
-def app_version():
+try:
+    _APP_VERSION = (ROOT / 'version.txt').read_text(encoding='utf-8').strip() or None
+except (OSError, UnicodeError):
+    _APP_VERSION = None
+
+def _read_app_version():
     try:
         version = (ROOT / 'version.txt').read_text(encoding='utf-8').strip()
     except (OSError, UnicodeError):
         version = ''
-    return {'version': version or None}
+    return version or None
+
+updates = AppUpdates()
+
+async def app_version():
+    return _json_response({'version': _read_app_version()})
+
+async def app_latest():
+    return _json_response(await updates.check(_read_app_version()))
+
+async def app_status():
+    return _json_response(robot_status())
+
+def _effective_camera_flip():
+    value = voice_config.get().get('camera_flip')
+    if value is None:
+        return controller.robot_profile == 'bd'
+    return bool(value)
+
+def robot_profile_read():
+    return _json_response(dict(profile_info(controller.robot_profile),
+                               camera_flip=_effective_camera_flip()))
+
+async def robot_profile_write(request: Request, body: dict):
+    origin = request.headers.get('origin')
+    if origin and urlsplit(origin).netloc != request.headers.get('host'):
+        raise HTTPException(403, 'Request origin mismatch.')
+    if not isinstance(body, dict) or 'profile' not in body:
+        raise HTTPException(400, 'Select duck or bd.')
+    try:
+        profile = validate_robot_profile(body['profile'])
+        result = await asyncio.to_thread(access.web_robot_profile, profile)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    if result.get('changed'):
+        default_flip = bool(result['default_camera_flip'])
+        try:
+            await asyncio.to_thread(voice.call, '/camera-flip', {'flipped': default_flip})
+        except (OSError, ValueError):
+            try:
+                voice_config.update({'camera_flip': default_flip})
+            except (OSError, ValueError):
+                pass
+    return _json_response(dict(result, camera_flip=_effective_camera_flip()))
+
+def _effective_camera_flip():
+    value = voice_config.get().get('camera_flip')
+    if value is None:
+        return controller.robot_profile == 'bd'
+    return bool(value)
+
+def robot_profile_read():
+    return _json_response(dict(profile_info(controller.robot_profile),
+                               camera_flip=_effective_camera_flip()))
+
+async def robot_profile_write(request: Request, body: dict):
+    origin = request.headers.get('origin')
+    if origin and urlsplit(origin).netloc != request.headers.get('host'):
+        raise HTTPException(403, 'Request origin mismatch.')
+    if not isinstance(body, dict) or 'profile' not in body:
+        raise HTTPException(400, 'Select duck or bd.')
+    try:
+        profile = validate_robot_profile(body['profile'])
+        result = await asyncio.to_thread(access.web_robot_profile, profile)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    if result.get('changed'):
+        default_flip = bool(result['default_camera_flip'])
+        try:
+            await asyncio.to_thread(voice.call, '/camera-flip', {'flipped': default_flip})
+        except (OSError, ValueError):
+            try:
+                voice_config.update({'camera_flip': default_flip})
+            except (OSError, ValueError):
+                pass
+    return _json_response(dict(result, camera_flip=_effective_camera_flip()))
 
 
 ui.expose_api('GET', '/api/version', app_version)
+ui.expose_api('GET', '/api/version/latest', app_latest)
 ui.expose_api('GET', '/api/status', robot_status)
+ui.expose_api('GET', '/api/robot/profile', robot_profile_read)
+ui.expose_api('POST', '/api/robot/profile', robot_profile_write)
 ui.expose_api('GET', '/api/autonomy', autonomy_status)
 ui.expose_api('GET', '/api/odometry', odometry_status)
 ui.expose_api('POST', '/api/autonomy', autonomy_set)
@@ -419,6 +535,7 @@ ui.expose_api('GET', '/api/tof/status', tof_status)
 ui.expose_api('POST', '/api/tof/avoidance', tof_avoidance)
 ui.expose_api('GET', '/api/voice/status', voice.status)
 ui.expose_api('POST', '/api/voice/feedback', voice_feedback)
+ui.expose_api('POST', '/api/voice/ping', voice.ping)
 register_voice_region(ui, voice, voice_config)
 ui.expose_api('POST', '/api/mode', mode)
 ui.expose_api('POST', '/api/heading-hold', heading_hold)
@@ -431,6 +548,7 @@ ui.expose_api('POST', '/api/imu-calibration', imu_calibration)
 ui.expose_api('POST', '/api/action-scale', action_scale)
 ui.expose_api('POST', '/api/pick', pick)
 ui.expose_api('POST', '/api/roulade', roulade)
+ui.expose_api('POST', '/api/headstand', headstand)
 ui.expose_api('GET', '/api/roulade-timing', controller.roulade_timing)
 ui.expose_api('POST', '/api/sitstand', sitstand)
 ui.expose_api('POST', '/api/right_kick', right_kick)
@@ -448,6 +566,10 @@ ui.expose_api('GET', '/api/servo/overcurrent-check', controller.servo_parameters
 ui.expose_api('POST', '/api/servo/test', servo_test)
 ui.expose_api('POST', '/api/servo', servo_action)
 worker = threading.Thread(target=controller.run, name='policy50', daemon=True)
+# Freeze long-lived startup objects (imports, ONNX sessions, WebUI routes) out of
+# cyclic GC scans so Gen-2 collections cannot stall the 50 Hz policy / Bridge loop.
+gc.collect()
+gc.freeze()
 bridge_recovery.start()
 avoidance.start()
 odometry.start()

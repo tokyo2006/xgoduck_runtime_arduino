@@ -17,15 +17,16 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     const usb={available:true,host:true,mode:'host'};
     const battery={voltage_v:7.8,below_threshold:false,low:false};
     const robot={mode:'shadow',enabled:false,feedback_hz:100,control_ready:true,battery,
+      robot_profile:{id:'duck'},headstand:{active:false,loaded:true},
       recovery:{phase:'walk',angle_deg:0},input_source:'web',roller:{enabled:false},inference_hz:50,deployment:{}};
-    let gamepadConnected=false,gamepadEnabled=false,gamepadLearning=null,gamepadBindingMessage='',gamepadScanning=false,gamepadBluetoothError='';
+    let gamepadConnected=false,gamepadEnabled=false,gamepadPending=false,gamepadLearning=null,gamepadBindingMessage='',gamepadScanning=false,gamepadBluetoothError='';
     const gamepadBindings={walk:'start',hold:'south',off:'east',pick:null,roulade:null,
       sit:null,roller:null,left_kick:null,right_kick:null};
     const gamepadStatus=(snapshot={...usb})=>({
       bluetooth:{available:true,powered:true,discovering:gamepadScanning,scan_remaining:25,
         error:gamepadBluetoothError,devices:gamepadConnected?[{name:'Test controller',address:'02:00:00:00:00:01',connected:true,paired:true}]:[]},
       input:{connected:gamepadConnected,name:'Test controller'},
-      control:{enabled:gamepadEnabled,bindings:gamepadBindings,learning:gamepadLearning,
+      control:{enabled:gamepadEnabled,auto_pending:gamepadPending,bindings:gamepadBindings,learning:gamepadLearning,
         binding_message:gamepadBindingMessage,roller_mode:robot.roller.enabled},usb:snapshot
     });
     const tof={avoidance_enabled:false,state:'ranging',fresh:true,age_ms:10,seq:7,frequency_hz:5,center_mm:750,min_mm:120,
@@ -66,6 +67,11 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
           if(url.pathname==='/api/cockpit/motion'){
             assert.equal(request.headers()['x-duck-cockpit'],'1');
             if(body.kind==='stand')Object.assign(robot,{mode:'policy',enabled:false,arming:true,arm_failed:false});
+            if(body.kind==='headstand'){
+              robot.headstand.active=true;
+              return route.fulfill({json:{ok:true,preparing:true}});
+            }
+            if(body.kind==='headstand_exit')robot.headstand.active=false;
             if(body.kind==='torque_off')Object.assign(robot,{mode:'off',enabled:false});
             return route.fulfill({json:{ok:true,roller_gliding:rollerReturning,forward_blocked:blockForward&&body.twist?.[0]>0}});
           }
@@ -83,6 +89,7 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
           }
           if(url.pathname==='/api/gamepad/control'){
             gamepadEnabled=body.enabled;
+            gamepadPending=false;
             return route.fulfill({json:gamepadStatus()});
           }
           if(['/api/gamepad/scan','/api/gamepad/stop-scan'].includes(url.pathname)){
@@ -110,6 +117,7 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
         }
         if(url.pathname==='/api/status')return route.fulfill({json:robot});
         if(url.pathname==='/api/version')return route.fulfill({json:{version}});
+        if(url.pathname==='/api/version/latest')return route.fulfill({json:{latest_version:version,update_available:false}});
         if(url.pathname==='/api/voice/region')return route.fulfill({json:region});
         if(url.pathname==='/api/voice/status')return route.fulfill({json:{cloud_connected:false}});
         if(url.pathname==='/api/tof/status'){
@@ -176,6 +184,7 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     const versionBadge=page.locator('[data-app-version]');
     await versionBadge.waitFor({state:'visible'});
     assert.equal(await versionBadge.innerText(),'v'+version);
+    assert.equal(await page.locator('[data-update-notice]').isHidden(),true);
     assert.equal(await page.locator('#moveStick').isVisible(),true);
     assert.equal(await page.locator('#turnStick').isVisible(),true);
     assert.equal(await page.locator('#duckCalls').isHidden(),true);
@@ -183,6 +192,31 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       assert.equal(await page.locator(selector).isVisible(),true,selector+' must remain visible in portrait.');
     assert.equal(await page.locator('#usbHostQuick[aria-checked="true"]').innerText(),'USB Host：已开启');
     assert.equal(await page.locator('#batteryVoltage').getAttribute('aria-label'),'电压 7.8 V');
+    const imuBanner=page.locator('#imuCodBanner');
+    const imuText=page.locator('#imuCodBannerText');
+    const imu={calibrated:true,cod_needed:true,cod_usid:'test-imu',pitch_calibrated:false};
+    Object.assign(robot,{imu_ok:true,feedback_age_ms:10,imu_calibration:imu});
+    await imuText.filter({hasText:'COD'}).waitFor();
+    await page.locator('#imuCodBannerClose').click();
+    await imuBanner.waitFor({state:'hidden'});
+    imu.cod_needed=false;
+    await imuText.filter({hasText:'第 2 步俯仰灵敏度'}).waitFor();
+    const calibrationUrl=new URL(await page.locator('#imuCodBannerLink').getAttribute('href'),page.url());
+    assert.equal(calibrationUrl.port,'9527');
+    assert.equal(calibrationUrl.pathname+calibrationUrl.hash,'/calibrate.html#imu-panel');
+    imu.active=true;
+    await imuBanner.waitFor({state:'hidden'});
+    imu.active=false;
+    await imuBanner.waitFor({state:'visible'});
+    robot.feedback_age_ms=200;
+    await imuBanner.waitFor({state:'hidden'});
+    robot.feedback_age_ms=10;
+    await imuBanner.waitFor({state:'visible'});
+    await page.locator('#language').click();
+    await imuText.filter({hasText:'pitch sensitivity'}).waitFor();
+    await page.locator('#language').click();
+    imu.pitch_calibrated=true;
+    await imuBanner.waitFor({state:'hidden'});
     assert.equal(await page.locator('#speakerVolume b').innerText(),'音量');
     battery.voltage_v=6.0;
     await page.locator('#batteryVoltage:not(.low-voltage)[aria-label="电压 6.0 V"]').waitFor();
@@ -214,6 +248,10 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN','Reload follows the system language rather than a previous manual toggle.');
     await page.locator('#language').click();await page.getByRole('button',{name:'Start camera',exact:true}).waitFor();
     await page.locator('#settings').click();await page.getByRole('heading',{name:'Speaker',exact:true}).waitFor();
+    const upgrade=page.locator('#quickPanel [data-upgrade-link]');
+    assert.equal(await upgrade.innerText(),'Update ↗');
+    assert.equal(await upgrade.getAttribute('href'),'https://tools.xgorobot.com/duck/index.html');
+    assert.equal(await page.locator('[data-update-notice]').isHidden(),true);
     assert.equal(await page.getByText('Phone microphone',{exact:true}).count(),0);
     await page.locator('#closeConfig').click();assert.equal(writes.length,0);
 
@@ -357,13 +395,13 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     assert.equal(await page.locator('#usbHostQuick').innerText(),'USB Host: On');
     assert.deepEqual(writes.at(-1),{path:'/api/gamepad/usb',body:{host:true}});
 
-    await openTools();await page.locator('#listen').click();await page.getByRole('button',{name:/Stop listening/}).waitFor();
-    await closeTools();await page.locator('#language').click();await openTools();await page.getByRole('button',{name:/停止监听/}).waitFor();
+    await openTools();await page.locator('#listen').click();await page.getByRole('button',{name:/Stop mic test/}).waitFor();
+    await closeTools();await page.locator('#language').click();await openTools();await page.getByRole('button',{name:/停止回传测试/}).waitFor();
     await page.locator('#listen').click();
     await page.waitForFunction(()=>window.__liveClosed===1);
     assert.equal(await page.evaluate(()=>window.__phoneMicCalls),0);
     assert.equal(await page.evaluate(()=>window.__liveOpened),1);
-    assert.equal(await page.locator('#voiceState').innerText(),'实时监听已停止');
+    assert.equal(await page.locator('#voiceState').innerText(),'mic 回传测试已停止');
     await closeTools();
 
     await page.locator('#full').click();
@@ -467,6 +505,8 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     assert.equal(await page.locator('#rollerMode').getAttribute('aria-checked'),'true','An older poll must not undo a roller switch.');
     assert.deepEqual(writes.at(-1),{path:'/api/roller',body:{enabled:true}});
     assert.equal(await page.locator('#moveStick.roller-pad').count(),1);
+    const headstand=page.locator('[data-motion=headstand]');
+    assert.equal(await headstand.isDisabled(),true,'Roller mode must lock headstands.');
     assert.equal(await page.locator('#moveStickLabel').textContent(),'Forward / back');
     assert.equal(await page.locator('#keyboardStrafe').isHidden(),true);
     await touch('touchStart',[await stickPoint('#moveStick',.5,.03,1),await stickPoint('#turnStick',.97,.5,2)]);
@@ -528,6 +568,18 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     Object.assign(robot,{mode:'policy'});
     await page.setViewportSize({width:844,height:390});
     await openActions();
+    await actionsDialog.locator('[data-motion=headstand]:enabled').waitFor();
+    assert.equal(await headstand.innerText(),'Headstand');
+    await headstand.click();
+    await waitMotion(body=>body?.kind==='headstand');
+    await actionsDialog.getByRole('button',{name:'Exit headstand',exact:true}).waitFor();
+    assert.equal(await page.locator('[data-motion=pick]').isDisabled(),true);
+    assert.equal(await page.locator('#moveStick').getAttribute('aria-disabled'),'true');
+    assert.equal(await page.locator('#rollerMode').isDisabled(),true);
+    assert.equal(await page.locator('#torqueOff').isEnabled(),true);
+    await headstand.click();
+    await waitMotion(body=>body?.kind==='headstand_exit');
+    await actionsDialog.getByRole('button',{name:'Headstand',exact:true}).waitFor();
     await page.locator('[data-motion=pick]').click();
     await waitMotion(body=>body?.kind==='pick');
     await closeActions();
@@ -561,7 +613,7 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
         assert.equal(await page.locator('#duckCalls').isVisible(),!compact);
         assert.equal(await page.locator('#openActions').isVisible(),compact);
         const actions=await page.locator('.cockpit-action-rows button:visible').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().toJSON()));
-        assert.equal(actions.length,compact?5:20);
+        assert.equal(actions.length,compact?5:21);
         if(compact)assert(actions.every(box=>box.top===actions[0].top&&box.bottom===actions[0].bottom),`${language}/${name}: quick actions must share a row`);
         for(const stick of boxes.filter(box=>['moveStick','turnStick'].includes(box.id)))
           for(const action of actions)assert(stick.right<=action.left||stick.left>=action.right||stick.bottom<=action.top||stick.top>=action.bottom,`${language}/${name}: stick overlaps action`);
@@ -608,6 +660,7 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
           assert(box.y>=0&&box.y+box.height<=height+1,`${language}/${name}: ToF dialog off screen`);
           await depthDialog.locator('.dialog-head button').click();
           await openActions();
+          assert.equal(await headstand.innerText(),language==='zh'?'倒立':'Headstand');
           assert.equal(await actionsDialog.locator('[data-duck-sound]').count(),7);
           if(output)await page.screenshot({path:path.join(output,language+'-actions.png')});
           await closeActions();
@@ -708,13 +761,40 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     await control.goto(origin+':9527/');
     const controlNotice=control.locator('#hardware-check');
     await controlNotice.getByRole('heading',{name:'运动前，请检查扩展板和保护壳'}).waitFor();
+    assert.match(await controlNotice.innerText(), /V1\.2 扩展板无需贴绝缘胶带。/);
+    assert.match(await controlNotice.innerText(), /V1\.1 及更早版本/);
+    assert.doesNotMatch(await controlNotice.innerText(), /拆装前请关机|裸露引脚/);
     assert.match(await controlNotice.innerText(), /左右两侧各装一颗 M2 × 6 螺丝/);
+    assert.equal(await controlNotice.locator('.hardware-cover-warning').innerText(),
+      '没有两侧螺丝加固的保护壳不建议使用。\n请打印最新的保护壳和相关结构。');
     for(const src of ['hardware-insulation.webp','hardware-rear-cover.webp']){
       assert.ok(await controlNotice.locator('img[src="'+src+'"]').isVisible());
     }
+    const boardPhoto=controlNotice.locator('#hardware-board-photo a:visible');
+    const beforePhoto=writes.filter(call=>call.path==='/api/mode').length;
+    assert.equal(await boardPhoto.getAttribute('href'),'hardware-insulation.webp');
+    await controlNotice.getByRole('button',{name:'查看 V1.2 实物图'}).click();
+    assert.equal(await boardPhoto.getAttribute('href'),'hardware-board-v12.png');
+    await boardPhoto.locator('img').evaluate(img=>img.decode());
+    assert.match(await controlNotice.innerText(), /左上角/);
+    await controlNotice.getByRole('button',{name:'返回贴胶示意图'}).click();
+    assert.equal(await boardPhoto.getAttribute('href'),'hardware-insulation.webp');
+    assert.equal(writes.filter(call=>call.path==='/api/mode').length,beforePhoto);
     await controlNotice.getByRole('button',{name:'稍后检查'}).click();
     await control.reload();
     assert.equal(await controlNotice.isVisible(),false);
+    const diagnostics=control.locator('#voice-latency-dialog');
+    const openDiagnostics=control.locator('#voice-latency-help');
+    const topClose=diagnostics.locator('.vdiag-head').getByRole('button',{name:'关闭',exact:true});
+    await openDiagnostics.click();
+    assert.ok(await topClose.evaluate(button=>button===document.activeElement));
+    await diagnostics.locator('#vdiag-guide-btn').click();
+    await topClose.click();
+    assert.equal(await diagnostics.isVisible(),false);
+    await openDiagnostics.click();
+    await diagnostics.locator('.vdiag-actions').getByRole('button',{name:'关闭',exact:true}).click();
+    assert.equal(await diagnostics.isVisible(),false);
+    assert.equal(writes.filter(call=>call.path==='/api/mode').length,beforePhoto);
     const disclosure=control.locator('#walking-help');
     const summary=disclosure.locator('summary');
     assert.equal(await summary.innerText(),'走不稳？');
@@ -749,6 +829,16 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     assert.equal(modes().at(-1),'hold');
     await control.locator('#language').click();
     assert.equal(await summary.innerText(),'Unsteady walking?');
+    await control.goto(origin+':9527/#hardware-check');
+    await controlNotice.waitFor();
+    assert.match(await controlNotice.innerText(), /V1\.2 expansion boards need no insulating tape\./);
+    assert.match(await controlNotice.innerText(), /On V1\.1 and earlier/);
+    await controlNotice.getByRole('button',{name:'View V1.2 photo'}).click();
+    assert.match(await controlNotice.innerText(), /V1\.2 marking above the LUWU logo/);
+    assert.equal(await controlNotice.locator('.hardware-cover-warning').innerText(),
+      'We do not recommend using a cover without a screw on each side.\nPlease 3D print the latest cover and matching parts.');
+    assert.doesNotMatch(await controlNotice.innerText(), /Before handling the boards|exposed pins/);
+    await controlNotice.getByRole('button',{name:'Check later'}).click();
     await control.goto(origin+'/');
     const standRequest=control.waitForRequest(request=>request.url().endsWith('/api/cockpit/motion')&&request.postDataJSON().kind==='stand');
     await control.locator('[data-motion=stand]:enabled').click();
@@ -787,6 +877,18 @@ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     await gamepadFrame.getByRole('heading',{name:'蓝牙手柄',exact:true}).waitFor();
     await gamepadFrame.locator('.usb-settings').waitFor({state:'hidden'});
     await gamepadFrame.getByText('蓝牙已开启',{exact:true}).waitFor();
+    const beforeAuto=writes.length;
+    gamepadPending=true;
+    await gamepadFrame.getByText('等待回中',{exact:true}).waitFor();
+    await gamepadFrame.locator('#enable').waitFor({state:'hidden'});
+    await binding.locator('#padControl:has-text("取消自动启用")').waitFor({state:'attached'});
+    gamepadPending=false;
+    gamepadEnabled=true;
+    await gamepadFrame.getByText('已启用',{exact:true}).waitFor();
+    await binding.locator('#padControl:has-text("停止遥控")').waitFor({state:'attached'});
+    assert.equal(writes.length,beforeAuto,'The board enables control, without a browser command.');
+    await gamepadFrame.locator('#disable').click();
+    await gamepadFrame.getByText('未启用',{exact:true}).waitFor();
     await gamepadFrame.getByRole('button',{name:'扫描手柄',exact:true}).click();
     await gamepadFrame.getByText('正在扫描 · 25 秒',{exact:true}).waitFor();
     await gamepadFrame.getByRole('button',{name:'停止扫描',exact:true}).click();
