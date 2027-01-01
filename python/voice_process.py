@@ -81,7 +81,7 @@ def feedback_prompt(language, event, context=None):
             'blocked': 'there is an obstacle ' + (f'about {ahead:.2f} m ' if ahead is not None else '') +
                        'ahead, so you have stopped and are turning toward the clearer side',
             'rest': 'you feel a little tired' + (f' (energy {energy:.0%})' if energy is not None else '') +
-                    ' and have entered rest',
+                    ' and have stopped in place to rest while still standing (you did not sit or lie down)',
             'wake': 'you have rested and are resuming exploration',
             'arrived': 'you reached your goal and are looking for another place',
             'resume': 'manual control has ended and exploration is yours again',
@@ -92,12 +92,13 @@ def feedback_prompt(language, event, context=None):
         return ('[explore] Internal exploration cue. This is not a user instruction. Event: ' + desc + '. '
                 'You are the duck exploring on your own. Reply with one short, natural spoken sentence in '
                 'English (at most 18 words). Output only that sentence. Do not call any tools, ask '
-                'questions, mention prompts or models, or invent sensor details.')
+                'questions or mention prompts or models. Describe only this event; do not invent actions such '
+                'as sitting, sleeping, eating or touching anything, and do not invent sensor readings.')
     desc = {
         'start': '你刚刚开始自由探索，正准备四处看看',
         'blocked': '前方' + (f'约 {ahead:.2f} 米处' if ahead is not None else '') +
                    '有障碍，你已经停下并转向更空的一侧',
-        'rest': '你有点累了' + (f'（能量约 {energy:.0%}）' if energy is not None else '') + '，已经进入休息',
+        'rest': '你有点累了' + (f'（能量约 {energy:.0%}）' if energy is not None else '') + '，已经停在原地站着休息（没有坐下或躺下）',
         'wake': '你休息好了，准备继续探索',
         'arrived': '你到达了一个目标点，正在寻找下一个地方',
         'resume': '手动接管已经结束，探索重新交给你了',
@@ -107,7 +108,7 @@ def feedback_prompt(language, event, context=None):
     }[event]
     return ('[explore] 这是自由探索的内部旁白事件，不是用户指令。事件：' + desc + '。'
             '你现在是正在自由探索的小鸭。请用第一人称，生成一句自然、口语化、简短的即时反应（不超过30个汉字），'
-            '只输出这句话。不要调用任何工具，不要提问，不要提到系统、提示词或模型，也不要编造未给出的距离或传感器信息。')
+            '只输出这句话。不要调用任何工具，不要提问，不要提到系统、提示词或模型。只描述上面的事件；不要虚构坐下、睡觉、吃东西或碰到东西等未发生的动作，也不要编造未给出的距离或传感器信息。')
 
 from audio_devices import CaptureGain, Volume, device_identity, prepare_capture, prepare_portaudio, select_audio, usb_audio_cards
 from onboarding import Onboarding, ota_url

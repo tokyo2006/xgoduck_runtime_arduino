@@ -252,7 +252,7 @@
     "python/voice_application.py": "2087faa0a947d67fe9d605974c471c2c0a96625ccfd3e5a953192f864e27a790",
     "python/voice_config.py": "ba48ae60e44f8165e3f595cdd44c327676324276de6fbb9631a07e52a87f4c9b",
     "python/voice_media.py": "b10664085786906c2e043e8fde76f4a25c93efe94c6113dac8722a248cdd69c7",
-    "python/voice_process.py": "11d918d04b0adb04935e27e1d36dc65a44d6da588e1bd9e5684a8e8ebd64991a",
+    "python/voice_process.py": "ca09d3cbde1c35cf96a01df24f3f40d383346e85f9d34fa136f8814f690670a1",
     "python/voice_supervisor.py": "49d84b4dd252756591e2809b8087f471d58061e06e679a89836181269135dd20",
     "sketch/src/vl53l5cx/LICENSE.md": "ef6aa872e1cec61f008808bc061d047bfdd83cbcf3da59c232c8a65f70303f63",
     "sketch/src/vl53l5cx/SparkFun_VL53L5CX_IO.cpp": "9c7668b87766eac634d1b008e46e4528726144ffa26923838799ad3af17b43f0",
@@ -1090,10 +1090,10 @@
       "tests/test_explore.py": "56fc8c6eb65c007f67783ee757de79fd27b330748a0a9b524b443daba0f86e86",
       "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
       "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
-      "docs/free-exploration.md": "ec6633bb904694e57112bf405b35473346327ffe146a305c70661152ff1c6d5a",
+      "docs/free-exploration.md": "e1fbc1fd034294f08be028bb6c734024681d3bc0df540d59b4cccc9cfbbef5f0",
       "docs/CHANGELOG.md": "54d7791d43f8e494d953164c5f146e5ec02c3fc27005277116957bca1bbc4784",
       "python/main.py": "ddb013124fd47ffe679da6a47f6afe92563c3c920c07e3e066dbfc0aa15e5472",
-      "python/voice_process.py": "11d918d04b0adb04935e27e1d36dc65a44d6da588e1bd9e5684a8e8ebd64991a",
+      "python/voice_process.py": "ca09d3cbde1c35cf96a01df24f3f40d383346e85f9d34fa136f8814f690670a1",
       "python/vendor/luwu_os/apps/voice_chat/application.py": "e71c89df5dbc66cce90c4fe44bfdb11699c106a64c120422f12d88482194d734"
     }
   }
