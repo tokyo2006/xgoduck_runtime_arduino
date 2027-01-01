@@ -109,6 +109,13 @@ class ReactionGestureTest(baseline.BaselineTest):
         self.assertEqual(len(self.sounds), 1)
         self.assertEqual(self.sounds[0][1], 'emotion:yes')
 
+    def test_reply_gesture_is_skipped_while_autonomy_owns_motion(self):
+        self.c.input_source = 'autonomy'
+        self.assertFalse(self.c.react_emotion('laughing')['ok'])
+        self.assertIsNone(self.c._active_emotion)
+        self.c.input_source = 'web'
+        self.assertTrue(self.c.react_emotion('happy')['ok'])
+
     def test_motion_access_skips_reaction_while_an_action_runs(self):
         self.access.heartbeat(101)
         self.access.action = {'kind': 'move', 'state': 'running'}

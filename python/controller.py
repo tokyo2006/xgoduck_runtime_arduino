@@ -2888,6 +2888,9 @@ class Controller:
             return {'ok': False, 'reason': 'unmapped emotion'}
         with self.lock:
             now = time.monotonic()
+            if self.input_source == 'autonomy':
+                print(f'[custom-emotions] reaction skipped: {emotion} (autonomy active)', flush=True)
+                return {'ok': False, 'reason': 'autonomy active'}
             if self.battery_phase != 'normal':
                 print(f'[custom-emotions] reaction skipped: {emotion} (low battery)', flush=True)
                 return {'ok': False, 'reason': 'low battery'}

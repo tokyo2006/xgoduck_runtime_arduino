@@ -68,7 +68,7 @@
     "assets/servo-model.js": "dc8c9776c68838e6a2d271105d070e345c3da54fb9b8427301ee5ec5a2e2169f",
     "assets/style.css": "16c95479ae79453d29e480d6ec7521f16c098a07a7efaa9c83634144eae12065",
     "python/bridge_recovery.py": "b4761fcb0cf9438727c035a8e95bfa1db684073f8566fb287c2f63871146008d",
-    "python/controller.py": "bac6e3bb8a06d28b7e74f9386878ff0b87ac66328e1f8024026d8d56b66849bf",
+    "python/controller.py": "cc3f3e18a164e9cdc012305682e3900ecf3e621b461187a2f24f5207f752a9ba",
     "python/duck_thing.py": "c9d7de5e9211974bdc9e55ef79bc86bb8c3a85abfa3beac4af39314444ca2b10",
     "python/forward_avoidance.py": "95ab08db66397c2734ef710dd1c637f4d81633811c0703236b2dc8e5b5c091a3",
     "python/gamepad.py": "4a9e49a8ebb3b7c7a389fcbe233086349569175776408cc7e0525bb41d2b1639",
@@ -1090,11 +1090,13 @@
       "tests/test_explore.py": "56fc8c6eb65c007f67783ee757de79fd27b330748a0a9b524b443daba0f86e86",
       "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
       "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
-      "docs/free-exploration.md": "e1fbc1fd034294f08be028bb6c734024681d3bc0df540d59b4cccc9cfbbef5f0",
-      "docs/CHANGELOG.md": "54d7791d43f8e494d953164c5f146e5ec02c3fc27005277116957bca1bbc4784",
+      "docs/free-exploration.md": "4da381b482cd28608b65f422b5e05d3e8fc39b874c0914ef422a4831250ca01b",
+      "docs/CHANGELOG.md": "1b6a34fa6928260e6861aed0cd28e469879d6fceb6421fe27afe2271742437ee",
       "python/main.py": "ddb013124fd47ffe679da6a47f6afe92563c3c920c07e3e066dbfc0aa15e5472",
       "python/voice_process.py": "ca09d3cbde1c35cf96a01df24f3f40d383346e85f9d34fa136f8814f690670a1",
-      "python/vendor/luwu_os/apps/voice_chat/application.py": "e71c89df5dbc66cce90c4fe44bfdb11699c106a64c120422f12d88482194d734"
+      "python/vendor/luwu_os/apps/voice_chat/application.py": "e71c89df5dbc66cce90c4fe44bfdb11699c106a64c120422f12d88482194d734",
+      "python/controller.py": "cc3f3e18a164e9cdc012305682e3900ecf3e621b461187a2f24f5207f752a9ba",
+      "tests/test_emotion_reaction.py": "e477f76700bc971abd2d3f188125fc59d87c53fb2cf337455dcea5551ad6dec6"
     }
   }
 }
