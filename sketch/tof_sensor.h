@@ -50,7 +50,15 @@ static void tofTask(void*, void*, void*) {
   Wire1.begin();
   Wire1.setClock(400000);
   uint8_t device = 0, revision = 0;
-  const bool present = tofReadIdentity(device, revision);
+  // The VL53L5CX can still be waking up when the MCU restarts (App start/stop
+  // resets the MCU).  A single immediate probe intermittently reported
+  // "absent"; retry for two seconds before giving up.
+  bool present = false;
+  const uint32_t presentStarted = millis();
+  do {
+    present = tofReadIdentity(device, revision);
+    if (!present) k_msleep(50);
+  } while (!present && (uint32_t)(millis() - presentStarted) < 2000);
   k_mutex_lock(&tofMu, K_FOREVER);
   tofSnapshot.device = device; tofSnapshot.revision = revision;
   tofSnapshot.state = present ? TOF_INITIALIZING : TOF_ABSENT;
@@ -59,8 +67,8 @@ static void tofTask(void*, void*, void*) {
   if (device != 0xf0 || revision != 0x02) { tofFail(1); return; }
   if (!tofSensor.begin(0x29, Wire1)) { tofFail(2); return; }
   if (!tofSensor.setResolution(64)) { tofFail(3); return; }
-  if (!tofSensor.setRangingFrequency(5)) { tofFail(4); return; }
-  if (tofSensor.getResolution() != 64 || tofSensor.getRangingFrequency() != 5) {
+  if (!tofSensor.setRangingFrequency(15)) { tofFail(4); return; }
+  if (tofSensor.getResolution() != 64 || tofSensor.getRangingFrequency() != 15) {
     tofFail(5); return;
   }
   if (!tofSensor.startRanging()) { tofFail(6); return; }

@@ -89,7 +89,15 @@ class DuckThing(Thing):
         self.add_method('GetToF', '读取前方ToF距离和8×8测距阵列，单位mm；报告有效性、帧号和帧龄。'
                         '测距不可用时说明原因，不把空值当0；只能测距离，不能据此识别物体，不启动运动',
                         [], lambda _: self.read_tof())
-        self.add_method('Stop', '立即停止当前动作并清空排队，速度归零，保留平衡控制', [], lambda _: self.action(kind='stop'))
+        self.add_method('SetAutonomy', '开启或停止自由探索。mode=explore：鸭鸭在站稳的行走模式下按 ToF 避障自主走动，'
+                        '需要用户明确说「去探索/自己走走/自由探索」时调用；mode=off：停止探索并交还手动控制。'
+                        '开启前必须先站到行走模式并站稳，ToF 必须有效；语音动作、坐下、手柄或摇杆会接管或结束探索。'
+                        '只返回是否接受，实际状态用 GetAutonomy 查看',
+                        [p('mode', 'explore 开启自由探索；off 停止', ValueType.STRING)],
+                        lambda a: self.set_autonomy(a['mode'].get_value()))
+        self.add_method('GetAutonomy', '查看自由探索的状态、障碍判断、目标、电量和暂停/停止原因',
+                        [], lambda _: self.get_autonomy())
+        self.add_method('Stop', '立即停止当前动作并清空排队，速度归零，保留平衡控制；同时结束自由探索', [], lambda _: self.action(kind='stop'))
         self.add_method('TorqueOff', '释放所有舵机，双足机器人可能倒下；仅在明确要求卸力时使用', [],
                         lambda _: self.action(kind='torque_off'))
 
@@ -120,6 +128,8 @@ class DuckThing(Thing):
                     right_kick=motion.get('right_kick', {}), pick=motion.get('pick', {}),
                     roulade=motion.get('roulade', {}), obstacle_avoidance=motion.get('obstacle_avoidance', {}),
                     custom_emotion=motion.get('custom_emotion', {}),
+                    autonomy=data.get('autonomy'),
+                    odometry=data.get('odometry'),
                     battery=dict(motion.get('battery') or {}, percent=battery_percent(
                         (motion.get('battery') or {}).get('voltage_v'))),
                     # The full 16-item catalog is ~10 KB and pushed the
@@ -127,6 +137,18 @@ class DuckThing(Thing):
                     # dropped the MQTT link mid tool-call. The PlayEmotion
                     # tool description already lists the names.
                     error=' '.join(problem for problem in problems if problem))
+
+    def set_autonomy(self, mode):
+        if not isinstance(mode, str) or mode not in ('explore', 'off'):
+            raise ValueError('mode must be explore or off')
+        data = request(self.port, self.token, '/autonomy', {'mode': mode}, timeout=3)
+        return {'status': 'success', 'autonomy': data,
+                'message': ('正在自由探索。' if data.get('active') else
+                            '自由探索未运行。' if mode == 'explore' else '自由探索已停止。')}
+
+    def get_autonomy(self):
+        data = request(self.port, self.token, '/autonomy')
+        return {'status': 'success', 'autonomy': data}
 
     def read_tof(self):
         data = request(self.port, self.token, '/tof')

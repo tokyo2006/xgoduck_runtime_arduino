@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/LuwuDynamics/xgoduck_rl",
+  "commit": "a4c78aacd5eaa724cf246fe12d24bfe1e837fa50",
+  "license": "Apache-2.0",
+  "files": {
+    "python/models/xgoduck_robot_walk.xml": {
+      "source": "src/mjlab_microduck/robot/xgoduck/robot_walk.xml",
+      "sha256": "e7375dfa446913e1f13bb7c05755b7451919ee1a369c9307910a90e7b07301e2"
+    },
+    "python/xgoduck_anchors.json": {
+      "source": "derived from src/mjlab_microduck/robot/xgoduck/assets/{left,right}_ankle.stl at the left_foot/right_foot sites",
+      "sha256": "19c8a4b906543988f7400beb4d73fe9651f8d640ec1cff5fa8205a955118443b"
+    }
+  },
+  "note": "Vendored kinematic tree and derived sole contact anchors for XGO Duck odometry. The STLs themselves are not vendored; their sha256 digests are recorded in xgoduck_anchors.json."
+}

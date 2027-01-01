@@ -59,7 +59,7 @@ def decode(data):
         message = 'No sensor response on Wire1 at 0x29; check Qwiic power/cable and restart the App.'
     elif state in (4, 5):
         stages = {1:'Unexpected device/revision ID', 2:'Sensor initialization failed',
-                  3:'Could not select 8x8 resolution', 4:'Could not select 5 Hz',
+                  3:'Could not select 8x8 resolution', 4:'Could not select 15 Hz',
                   5:'Sensor settings readback mismatch', 6:'Could not start ranging',
                   7:'Distance frame I2C read failed', 8:'Data-ready I2C read failed',
                   9:'No new distance frame for five seconds'}
@@ -70,7 +70,7 @@ def decode(data):
     elif state == 3 and not fresh:
         message = 'Distance frame is stale; do not use it as a current measurement.'
     return dict(state=STATES[state], address=hex(address), device=hex(device),
-                revision=hex(revision), resolution=[width, height], frequency_hz=5,
+                revision=hex(revision), resolution=[width, height], frequency_hz=15,
                 seq=seq, sample_ms=sample_ms, age_ms=age_ms, read_us=read_us,
                 errors=errors, last_error=last_error, error_message=message, fresh=fresh,
                 valid_zones=len(good), min_mm=min(good) if good else None,

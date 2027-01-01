@@ -88,7 +88,7 @@ struct SparkFun_VL53L5CX {
   bool setResolution(unsigned) { return true; }
   bool setRangingFrequency(unsigned) { return true; }
   unsigned getResolution() { return 64; }
-  unsigned getRangingFrequency() { return 5; }
+  unsigned getRangingFrequency() { return 15; }
   bool startRanging() { return true; }
   bool isDataReady() {
     if (sim.noFrames) return false;
@@ -134,7 +134,7 @@ static void reset() {
 int main() {
   reset(); tofTask(nullptr,nullptr,nullptr);
   assert(tofSnapshot.state==TOF_ABSENT && sim.begins==0 && tofSnapshot.seq==0);
-  assert(sim.now==10); // No sensor: no initialization or long retry loop.
+  assert(sim.now>=2000 && sim.now<=2100); // No sensor: bounded two-second presence retry only.
   auto packet=readTof(); assert(packet.size()==292);
   TofPacket absent; memcpy(&absent,packet.data(),sizeof(absent));
   assert(absent.ageMs==UINT32_MAX && memcmp(absent.magic,"DTF1",4)==0);

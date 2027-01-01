@@ -1934,7 +1934,7 @@ class VoiceMotionTest(unittest.TestCase):
     def test_tof_tool_reads_real_ipc_without_any_motor_write_and_preserves_frame_metadata(self):
         self.tof_readback = dict(sensor=dict(state='ranging', fresh=True, seq=12, age_ms=90,
             valid_zones=64, center_mm=230, min_mm=200, max_mm=800, resolution=[8, 8],
-            frequency_hz=5, grid_mm=[[230]*8 for _ in range(8)]),
+            frequency_hz=15, grid_mm=[[230]*8 for _ in range(8)]),
             front=dict(available=True, front_distance_mm=224, state='blocked', frame_seq=11,
                        age_ms=110, valid_front_zones=8, forward_ready=False,
                        blocking_reason='前方约22厘米，已暂停前进。'))
@@ -2082,6 +2082,31 @@ class VoiceMotionTest(unittest.TestCase):
         self.access.heartbeat(102)
         self.access.start_action(kind='move', twist=[.05, 0, 0], session=102)
         self.assertEqual(self.c.twist, [.05, 0, 0])
+
+    def test_autonomy_twist_ramps_like_voice_and_stops_immediately(self):
+        from controller import VOICE_TWIST_KEEP
+        timer = SimpleNamespace(monotonic=lambda: self.now)
+        with patch.dict(fixture.ns, time=timer), patch('motion_access.time', timer):
+            self.c.rx_time = self.now
+            self.c.input_source = 'autonomy'
+            self.c.twist = [.2, 0., 0.]
+            self.c.walk_policy.infer.reset_mock()
+            self.c.step()
+            first = self.c.walk_policy.infer.call_args.args[4][0]
+            self.assertAlmostEqual(first, (1. - VOICE_TWIST_KEEP) * .2, places=6)
+            self.assertGreater(first, 0.0)
+            self.assertLess(first, .2)
+            for _ in range(4):
+                self.now += .02
+                self.c.rx_time = self.now
+                self.c.feedback.sample_us += 20000
+                self.c.feedback.imu_us = self.c.feedback.sample_us
+                self.c.step()
+            fifth = self.c.walk_policy.infer.call_args.args[4][0]
+            self.assertAlmostEqual(fifth, (1. - VOICE_TWIST_KEEP ** 5) * .2, places=6)
+            self.c.twist = [0., 0., 0.]
+            self.c.step()
+            self.assertEqual(self.c.walk_policy.infer.call_args.args[4], [0., 0., 0.])
 
     def test_voice_twist_ramps_like_control_page_and_stops_immediately(self):
         from controller import VOICE_TWIST_KEEP

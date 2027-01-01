@@ -495,16 +495,20 @@ class Application:
         if frames is not None and (not await cue_ready or self._wake_buffer is not frames):
             return
 
-        # 提醒/来电的文本必须上报（服务端靠它决定播什么），普通唤醒词仍按配置不上报。
+        # 提醒/来电的文本必须上报（服务端靠它决定播什么）；[explore] 是设备
+        # 内部旁白文本，交给服务端 LLM 生成实时反馈。普通唤醒词仍按配置不上报。
+        explore_cue = str(wake_word or "").startswith("[explore]")
         sends_text = (self.config.get("send_wake_word_data", False)
-                      or (wake_word or "").startswith(("[reminder]", "[device_call]")))
+                      or (wake_word or "").startswith(("[reminder]", "[device_call]", "[explore]")))
         if wake_word and sends_text:
             # 同 Omni CONFIG_SEND_WAKE_WORD_DATA: 关闭时不上报唤醒词,
             # 直接进倾听 (服务端不回开场问候)
             await protocol.send_wake_word_detected(wake_word)
             if self._closing or self.state != DeviceState.CONNECTING:
                 return
-        self.keep_listening = True
+        # An exploration cue is a one-shot LLM reply, not a two-way
+        # conversation: return to wake-word idle once TTS finishes.
+        self.keep_listening = not explore_cue
         if frames is None:
             await protocol.send_start_listening(ListeningMode.AUTO_STOP)
         else:

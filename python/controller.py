@@ -2227,7 +2227,7 @@ class Controller:
                     else:
                         self._stop_custom_emotion_locked()
                         head, mouth = list(self.head), self.mouth
-                if drive_source == 'voice' and mode == 'policy' and phase == 'walk':
+                if drive_source in ('voice', 'autonomy') and mode == 'policy' and phase == 'walk':
                     prev_voice = [0.0, 0.0, 0.0] if self.policy_needs_reset else list(getattr(self, '_voice_twist_cmd', (0.0, 0.0, 0.0)))
                     smoothed = []
                     for prev_v, target_v in zip(prev_voice, twist):
@@ -2888,6 +2888,9 @@ class Controller:
             return {'ok': False, 'reason': 'unmapped emotion'}
         with self.lock:
             now = time.monotonic()
+            if self.input_source == 'autonomy':
+                print(f'[custom-emotions] reaction skipped: {emotion} (autonomy active)', flush=True)
+                return {'ok': False, 'reason': 'autonomy active'}
             if self.battery_phase != 'normal':
                 print(f'[custom-emotions] reaction skipped: {emotion} (low battery)', flush=True)
                 return {'ok': False, 'reason': 'low battery'}

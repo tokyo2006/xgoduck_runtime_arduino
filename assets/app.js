@@ -423,7 +423,8 @@ async function sendCommand(){
   showMotion();
   try{
     const result=await post('command',{twist:stop?[0,0,0]:[...motion],
-      roller_release:rollerRelease||undefined,idle_heartbeat:idleHeartbeat||undefined});
+      roller_release:rollerRelease||undefined,idle_heartbeat:idleHeartbeat||undefined,
+      manual_stop:stop||undefined});
     if(rollerRelease&&!result.roller_gliding)rollerReleasing=false;
   }catch(e){rollerReleasing=false;showError(e);}
   finally{commandBusy=false;if(commandPending)sendCommand();}

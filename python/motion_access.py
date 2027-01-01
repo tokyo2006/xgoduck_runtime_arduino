@@ -231,10 +231,18 @@ class MotionAccess:
                 ids += (MOUTH_ID,)
         return ids
 
-    def web_command(self, *, idle_heartbeat=False, **body):
+    def web_command(self, *, idle_heartbeat=False, manual_stop=False, **body):
         if type(idle_heartbeat) is not bool or (idle_heartbeat and (
                 body.get('twist') != [0., 0., 0.] or body.get('roller_release'))):
             raise ValueError('An idle heartbeat requires a neutral twist.')
+        if type(manual_stop) is not bool:
+            raise ValueError('manual_stop must be boolean')
+        autonomy = getattr(self, 'autonomy', None)
+        if autonomy is not None and manual_stop:
+            autonomy.stop('manual stop')
+        elif (autonomy is not None and not idle_heartbeat
+                and self.controller.input_source == 'autonomy'):
+            autonomy.takeover_web()
         with self.lock:
             # Only the driving gesture may renew the glide. An idle panel can
             # still update head/mouth without cancelling it or extending its timeout.
@@ -256,6 +264,9 @@ class MotionAccess:
         if mode not in ('shadow', 'off', 'hold', 'policy', 'calibrate', 'servo_debug'):
             raise ValueError('unknown mode')
         with self.lock:
+            autonomy = getattr(self, 'autonomy', None)
+            if autonomy is not None:
+                autonomy.stop('mode change')
             previous_mode = self.controller.mode
             result = self.controller.set_mode(mode)
             self.calibration_pose_deadline = None
@@ -308,6 +319,9 @@ class MotionAccess:
     def _manual_action_started(self):
         # The controller has accepted a local button press. Cancel old jobs
         # without stopping the special model the button just started.
+        autonomy = getattr(self, 'autonomy', None)
+        if autonomy is not None:
+            autonomy.stop('manual action')
         if self.controller.input_source == 'voice':
             self.cancelled_at = self.clock()
             if self._action_running():
@@ -319,6 +333,9 @@ class MotionAccess:
 
     def web_roller(self, enabled):
         with self.lock:
+            autonomy = getattr(self, 'autonomy', None)
+            if autonomy is not None:
+                autonomy.stop('roller mode change')
             result = self.controller.set_roller_mode(enabled)
             self._release_cockpit()
             self.speech_mouth.override('manual walking-model takeover')
@@ -402,6 +419,9 @@ class MotionAccess:
                     or c.mode in ('calibrate', 'servo_debug')):
                 raise ValueError('Gamepad, calibration or servo setup owns motion.')
             if kind == 'stop':
+                autonomy = getattr(self, 'autonomy', None)
+                if autonomy is not None:
+                    autonomy.stop('cockpit stop')
                 self._stop_motion('stopped in cockpit')
                 return {'ok': True}
             c._require_battery()
@@ -533,6 +553,9 @@ class MotionAccess:
                 raise ValueError('voice session ended or heartbeat is stale')
             if not isinstance(remote, bool):
                 raise ValueError('remote must be boolean')
+            autonomy = getattr(self, 'autonomy', None)
+            if autonomy is not None:
+                autonomy.stop('voice action')
             if issued_at is not None:
                 if (isinstance(issued_at, bool) or not isinstance(issued_at, (int, float))
                         or not math.isfinite(issued_at) or not 0 <= issued_at <= self.clock()):

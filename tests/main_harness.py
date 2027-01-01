@@ -230,7 +230,12 @@ def main():
                     assert not Bridge.servo_ops, 'Server selection touched servo parameters'
                     assert helper.host == usb_host and helper.switches == 0 and helper.checks == 1
                     assert client.get('/api/status').json()['full_robot_ready']
+                    assert client.get('/api/autonomy').json()['mode'] == 'off'
+                    assert 'ready' in client.get('/api/odometry').json()
                     from local_ipc import request
+                    assert request(state['motion_port'], state['token'], '/autonomy')['mode'] == 'off'
+                    real_state = request(state['motion_port'], state['token'], '/state')
+                    assert real_state['autonomy']['mode'] == 'off' and 'odometry' in real_state
                     wait_for(lambda: state['tof'].status()['fresh'])
                     if state['avoidance'].settings['enabled']:
                         wait_for(lambda: state['avoidance'].status()['available'])

@@ -86,7 +86,7 @@ def probe_stm32(address):
 
 def _empty(state='starting', message=''):
     return dict(state=state, error_message=message, fresh=False, seq=0,
-                resolution=[8, 8], frequency_hz=5, age_ms=None, valid_zones=0,
+                resolution=[8, 8], frequency_hz=15, age_ms=None, valid_zones=0,
                 center_mm=None, min_mm=None, max_mm=None,
                 grid_mm=[[None] * 8 for _ in range(8)])
 

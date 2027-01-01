@@ -4,6 +4,8 @@
 
 在 Arduino UNO Q 上运行小鸭的语音聊天、运动控制、USB 音视频和 ToF 测距。日常操作使用浏览器，不需要给小鸭连接屏幕。
 
+站稳在「行走 / 起身」模式后可点中控的**自由探索 / Explore**：小鸭会结合头部 8×8 ToF、里程计避障并自行走动。需要扶着上手、平整封闭场地；说明、安全规则和 API 见 [docs/free-exploration.md](docs/free-exploration.md)。
+
 先准备 Arduino UNO Q（官方 Debian 13）、扩展板、USB 数据线、电池和舵机。聊天需要 USB 麦克风和扬声器，摄像头和板载 Qwiic 接口上的 VL53L5CX ToF 可按需安装。
 
 下面按官方开发者指南的七步顺序配置，使用本仓库的 XGO Duck AI 安装包和启动命令。

@@ -244,6 +244,16 @@
         "emotion.get('silent')"
       ],
       "reason": "手势与 TTS 对口型、行走/动作共存和抢占规则"
+    },
+    {
+      "name": "explore-llm-cue",
+      "file": "python/vendor/luwu_os/apps/voice_chat/application.py",
+      "contains": [
+        "[explore]",
+        "explore_cue",
+        "self.keep_listening = not explore_cue"
+      ],
+      "reason": "自由探索事件要把内部文本交给服务端 LLM 实时生成语音反馈；该前缀需上报，并在回复后回到待机以免自听自答。"
     }
   ]
 }
