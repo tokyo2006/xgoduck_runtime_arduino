@@ -24,7 +24,7 @@ import math
 import threading
 import time
 
-from explore import ExploreBrain
+from explore_cycle import ExploreCycleBrain
 from motion_feedback import LEG_IDS
 from odometry_tracker import STALE_S as ODO_STALE_S
 from tof_geometry import ObstacleModel, FRESH_S
@@ -39,7 +39,8 @@ EXPLORE_TILT_STOP_DEG = 25.0   # earlier than the controller's 55-degree fall de
 
 class AutonomyManager:
     def __init__(self, controller, access, tof, odometry, *, clock=time.monotonic,
-                 tick=0.05, brain_factory=None, tof_warmup_s=2.0, feedback=None):
+                 tick=0.05, brain_factory=None, tof_warmup_s=2.0, feedback=None,
+                 feedback_busy=None):
         self.controller = controller
         self.access = access
         self.tof = tof
@@ -48,8 +49,9 @@ class AutonomyManager:
         self.tick_s = float(tick)
         self.tof_warmup_s = float(tof_warmup_s)
         self._feedback = feedback if callable(feedback) else None
+        self._feedback_busy = feedback_busy if callable(feedback_busy) else None
         self._feedback_at = {}
-        self._brain_factory = brain_factory or (lambda: ExploreBrain(seed=None))
+        self._brain_factory = brain_factory or (lambda: ExploreCycleBrain(seed=None))
         self._lock = access.lock                    # controller RLock, recursive
         self.mode = OFF
         self.brain = None
@@ -69,6 +71,8 @@ class AutonomyManager:
         self._last_tick = None
         self._last_tof_seq = None
         self._last_odometry_generation = None
+        self._observe_hold = False
+        self._observe_pending = False
         self._stop = threading.Event()
         self.thread = None
 
@@ -232,16 +236,24 @@ class AutonomyManager:
         self._last_tof_seq = None
         self._last_tick = None
         self._last_odometry_generation = None
+        self._observe_hold = False
+        self._observe_pending = False
 
     # -- optional spoken feedback ---------------------------------------
     def _emit_feedback(self, event, context=None):
         """Queue a live commentary cue; never let feedback affect motion."""
         if self._feedback is None:
             return
+        if self._feedback_busy is not None:
+            try:
+                if self._feedback_busy():
+                    return
+            except Exception:
+                pass
         now = self.clock()
         gap = {'blocked': 12.0, 'arrived': 8.0, 'rest': 0.8, 'wake': 0.8,
                'start': 0.3, 'stop': 0.3, 'resume': 0.8, 'tilt': 0.5,
-               'interrupted': 0.5}.get(event, 1.0)
+               'interrupted': 0.5, 'observe': 0.3, 'look': 4.0}.get(event, 1.0)
         last = self._feedback_at.get(event)
         if last is not None and now - last < gap:
             return
@@ -482,6 +494,8 @@ class AutonomyManager:
 
             source = c.input_source
             if source == 'autonomy':
+                if self._observe_hold and self._hold_for_feedback(now):
+                    return
                 movement = self.access.movement_state(
                     status, ongoing=True, required_ids=LEG_IDS)
                 if not movement.get('movement_ready'):
@@ -497,6 +511,7 @@ class AutonomyManager:
                 self._last_tick = now
                 previous_state, previous_gate = self.last_state, self.last_gate
                 cmd = self.brain.step(dt, sample.pose, obstacle)
+                scan_finished = previous_state == 'observe' and cmd.state != 'observe'
                 if cmd.state != self.last_state:
                     print('[autonomy] state', cmd.state, 'energy', round(cmd.energy, 2),
                           'gate', cmd.gate,
@@ -517,10 +532,18 @@ class AutonomyManager:
                     self._emit_feedback('blocked', obstacle_context)
                 if cmd.gate == 'arrived' and previous_gate != 'arrived':
                     self._emit_feedback('arrived')
+                if scan_finished:
+                    self._observe_pending = True
+                    self._observe_hold = True
+                elif cmd.state == 'wander' and cmd.vx > 0.01:
+                    self._emit_feedback('look', obstacle_context)
                 self.last_state, self.last_goal = cmd.state, cmd.goal
                 self.last_gate, self.last_energy = cmd.gate, cmd.energy
-                self.last_command = [round(cmd.vx, 4), 0.0, round(cmd.wz, 4)]
-                out = c.command(twist=[cmd.vx, 0.0, cmd.wz],
+                self.last_command = [round(cmd.vx, 4), round(cmd.vy, 4), round(cmd.wz, 4)]
+                if scan_finished:
+                    self._send_hold_command()
+                    return
+                out = c.command(twist=[cmd.vx, cmd.vy, cmd.wz],
                                 head=list(cmd.head), source='autonomy')
                 if isinstance(out, dict) and out.get('forward_blocked'):
                     self.brain.notify_blocked()
@@ -532,6 +555,41 @@ class AutonomyManager:
             # voice temporarily took the twist.  Keep the mode armed but pause
             # the brain, then resume after a quiet second + fresh stance.
             self._handle_suspended(status, now, source, sample, obstacle)
+
+    def _hold_for_feedback(self, now):
+        """Hold still after a scan until its visual feedback has been spoken."""
+        if not self._observe_hold:
+            return False
+        busy = False
+        if self._feedback_busy is not None:
+            try:
+                busy = bool(self._feedback_busy())
+            except Exception:
+                busy = False
+        if self._observe_pending:
+            if busy:
+                self._send_hold_command()
+                return True
+            self._observe_pending = False
+            self._emit_feedback('observe', {})
+            self._send_hold_command()
+            return True
+        if busy:
+            self._send_hold_command()
+            return True
+        self._observe_hold = False
+        self._last_tick = now
+        return False
+
+    def _send_hold_command(self):
+        c = self.controller
+        try:
+            c.command(twist=[0.0, 0.0, 0.0], head=[0.0, 0.0, 0.0, 0.0], source='autonomy')
+        except Exception:
+            pass
+        c.twist = [0.0, 0.0, 0.0]
+        c.head = [0.0, 0.0, 0.0, 0.0]
+        self.last_command = [0.0, 0.0, 0.0]
 
     def _handle_suspended(self, status, now, source, sample, obstacle):
         c = self.controller

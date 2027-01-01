@@ -203,6 +203,44 @@ class AutonomyTest(unittest.TestCase):
         self.assertEqual(self.controller.twist, [0.0, 0.0, 0.0])
         self.assertEqual(self.controller.head, [0.0, 0.0, 0.0, 0.0])
 
+    def test_walking_emits_a_vision_look_event(self):
+        events = []
+        self.manager._feedback = lambda event, context: events.append(event)
+        self.manager.set_mode(EXPLORE)
+        self.tick(0.05, 50)
+        self.assertIn('look', events)
+
+    def test_observe_feedback_holds_motion_until_voice_finishes(self):
+        import threading
+        busy = threading.Event()
+        calls = []
+
+        def feedback(event, context):
+            calls.append(event)
+            if event == 'observe':
+                busy.set()
+
+        self.manager._feedback = feedback
+        self.manager._feedback_busy = busy.is_set
+        self.manager._observe_hold = True
+        self.manager._observe_pending = True
+        self.assertTrue(self.manager._hold_for_feedback(self.now))
+        self.assertEqual(calls, ['observe'])
+        self.assertTrue(self.manager._hold_for_feedback(self.now))
+        busy.clear()
+        self.assertFalse(self.manager._hold_for_feedback(self.now))
+        self.assertFalse(self.manager._observe_hold)
+
+    def test_autonomy_passes_lateral_vy_to_the_controller(self):
+        class SideStepBrain:
+            def step(self, dt, pose, obstacle):
+                return ExploreCommand(0.0, 0.12, 0.0, 'sidestep', None, 0.85, 'sidestep')
+
+        self.manager.set_mode(EXPLORE)
+        self.manager.brain = SideStepBrain()
+        self.tick()
+        self.assertEqual(self.controller.commands[-1][0], [0.0, 0.12, 0.0])
+
     def test_web_takeover_suspends_then_reclaims_after_idle_second(self):
         self.manager.set_mode(EXPLORE)
         self.manager.takeover_web()
@@ -318,7 +356,11 @@ class VoiceFeedbackTextTest(unittest.TestCase):
         self.assertIn('not a user instruction', feedback_prompt('en', 'start'))
         self.assertIn('[explore]', feedback_prompt('cn', 'start'))
         self.assertEqual(set(FEEDBACK_EVENTS), {
-            'start', 'blocked', 'rest', 'wake', 'arrived', 'resume', 'stop', 'tilt', 'interrupted'})
+            'start', 'blocked', 'rest', 'wake', 'arrived', 'resume', 'stop', 'tilt', 'interrupted',
+            'look', 'observe'})
+        self.assertIn('一张桌子', feedback_prompt('cn', 'look', vision='一张桌子'))
+        self.assertIn('一张桌子', feedback_prompt('cn', 'observe', vision='一张桌子'))
+        self.assertIn('a table', feedback_prompt('en', 'look', vision='a table'))
         with self.assertRaises(ValueError):
             feedback_prompt('cn', 'not-an-event')
 

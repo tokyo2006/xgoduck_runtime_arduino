@@ -138,13 +138,33 @@ _AUTONOMY_FEEDBACK_SOUNDS = {
     'tilt': 'alarm', 'interrupted': 'alarm',
 }
 
+_autonomy_feedback_active = threading.Event()
+
+
 def autonomy_feedback(event, context=None):
     """Ask the LLM for live exploration commentary; never block the worker."""
+    if _autonomy_feedback_active.is_set():
+        return
+    _autonomy_feedback_active.set()
+
     def run():
         try:
             result = request(voice_port, token, '/feedback',
                              {'event': event, 'context': dict(context or {})}, timeout=3.0)
             if result.get('ok'):
+                # Wait for the vision/LLM/TTS path to finish before releasing
+                # the manager after a scan.  Look events are allowed to run in
+                # the background while walking; the manager only waits for
+                # feedback at a post-scan stop.
+                deadline = time.monotonic() + 70.0
+                while time.monotonic() < deadline:
+                    try:
+                        st = request(voice_port, token, '/status', timeout=1.0)
+                    except (OSError, ValueError):
+                        break
+                    if not st.get('exploration_feedback'):
+                        break
+                    time.sleep(.2)
                 return
             # If the LLM/voice path is not ready, a local duck call is still a
             # useful non-verbal cue when that path is available.  Busy voice
@@ -154,9 +174,12 @@ def autonomy_feedback(event, context=None):
                         {'kind': _AUTONOMY_FEEDBACK_SOUNDS.get(event, 'chirp')}, timeout=12)
         except (OSError, ValueError) as exc:
             print(f'[autonomy] voice feedback unavailable ({event}): {exc}', flush=True)
+        finally:
+            _autonomy_feedback_active.clear()
     threading.Thread(target=run, name='autonomy-feedback', daemon=True).start()
 
-autonomy = AutonomyManager(controller, access, tof, odometry, feedback=autonomy_feedback)
+autonomy = AutonomyManager(controller, access, tof, odometry, feedback=autonomy_feedback,
+                           feedback_busy=_autonomy_feedback_active.is_set)
 access.autonomy = autonomy
 bridge_recovery = BridgeRecovery(controller, {
     'duck_state': controller.receive,
