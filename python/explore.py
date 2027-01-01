@@ -42,9 +42,9 @@ VISIT_CAP = 60.0
 # XGO Duck can walk at 0.08 m/s (see the measured voice moves); keep autonomy
 # below the ordinary 0.2 m/s manual limit.  The legacy ToF guard stays in
 # front of these commands as a second, independent hard stop.
-DEFAULT_MAX_SPEED = 0.12
+DEFAULT_MAX_SPEED = 0.10
 DEFAULT_MAX_TURN = 0.35
-PIVOT_BEFORE_WALK_RAD = 0.7   # upstream value; XGO turns slowly, so pivot only for large errors
+PIVOT_BEFORE_WALK_RAD = 0.35  # XGO: pivoting on smaller errors is more stable than walking through them
 
 REST_ENTER_ENERGY = 0.20
 REST_EXIT_ENERGY = 0.55
@@ -307,8 +307,10 @@ class ExploreBrain:
         aging = obstacle.age_s > FRESH_S
         if aging:
             vx *= 0.5
-        away = obstacle.away
-        if obstacle.ahead_m < STOP_M:
+        if obstacle.ahead_m < REACT_M:
+            # Stop first and use the same in-place turn as Duck.Turn.  The old
+            # Microduck steering gate kept vx alive and added wz; on XGO that
+            # looked like a sideways shuffle and built roll until it toppled.
             if self.state == 'wander':
                 self._remember_block(pose, obstacle.ahead_m)
             self.stop_heat += 1.0
@@ -316,11 +318,9 @@ class ExploreBrain:
             if self.stop_heat >= 3.0:
                 self.stop_heat = 0.0
                 duration = 1.8
-            self._begin_obstacle_turn(away, duration)
-            return 0.0, self.turn_rate, 'blocked'
-        if obstacle.ahead_m < REACT_M:
-            closeness = max(0.0, min(1.0, (REACT_M - obstacle.ahead_m) / (REACT_M - STOP_M)))
-            return vx * (1.0 - 0.8 * closeness), wz + away * 0.6 * closeness, 'reacting'
+            gate = 'blocked' if obstacle.ahead_m < STOP_M else 'reacting'
+            self._begin_obstacle_turn(obstacle.away, duration)
+            return 0.0, self.turn_rate, gate
         if aging:
             return vx, wz, 'aging'
         return vx, wz, 'clear'
@@ -552,7 +552,7 @@ class ExploreBrain:
         if pivoting:
             self.wander_wz = 0.9 * self.max_turn * (1.0 if delta > 0 else -1.0)
         else:
-            self.wander_wz = max(-self.max_turn, min(self.max_turn, 1.2 * delta))
+            self.wander_wz = max(-self.max_turn, min(self.max_turn, 0.8 * delta))
         approach = max(0.3, min(1.0, distance / GOAL_SLOW_M))
         base_vx = 0.0 if pivoting else self.wander_vx * approach
 

@@ -2083,6 +2083,31 @@ class VoiceMotionTest(unittest.TestCase):
         self.access.start_action(kind='move', twist=[.05, 0, 0], session=102)
         self.assertEqual(self.c.twist, [.05, 0, 0])
 
+    def test_autonomy_twist_ramps_like_voice_and_stops_immediately(self):
+        from controller import VOICE_TWIST_KEEP
+        timer = SimpleNamespace(monotonic=lambda: self.now)
+        with patch.dict(fixture.ns, time=timer), patch('motion_access.time', timer):
+            self.c.rx_time = self.now
+            self.c.input_source = 'autonomy'
+            self.c.twist = [.2, 0., 0.]
+            self.c.walk_policy.infer.reset_mock()
+            self.c.step()
+            first = self.c.walk_policy.infer.call_args.args[4][0]
+            self.assertAlmostEqual(first, (1. - VOICE_TWIST_KEEP) * .2, places=6)
+            self.assertGreater(first, 0.0)
+            self.assertLess(first, .2)
+            for _ in range(4):
+                self.now += .02
+                self.c.rx_time = self.now
+                self.c.feedback.sample_us += 20000
+                self.c.feedback.imu_us = self.c.feedback.sample_us
+                self.c.step()
+            fifth = self.c.walk_policy.infer.call_args.args[4][0]
+            self.assertAlmostEqual(fifth, (1. - VOICE_TWIST_KEEP ** 5) * .2, places=6)
+            self.c.twist = [0., 0., 0.]
+            self.c.step()
+            self.assertEqual(self.c.walk_policy.infer.call_args.args[4], [0., 0., 0.])
+
     def test_voice_twist_ramps_like_control_page_and_stops_immediately(self):
         from controller import VOICE_TWIST_KEEP
         timer = SimpleNamespace(monotonic=lambda: self.now)

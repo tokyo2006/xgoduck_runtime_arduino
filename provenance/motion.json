@@ -68,7 +68,7 @@
     "assets/servo-model.js": "dc8c9776c68838e6a2d271105d070e345c3da54fb9b8427301ee5ec5a2e2169f",
     "assets/style.css": "16c95479ae79453d29e480d6ec7521f16c098a07a7efaa9c83634144eae12065",
     "python/bridge_recovery.py": "b4761fcb0cf9438727c035a8e95bfa1db684073f8566fb287c2f63871146008d",
-    "python/controller.py": "cc3f3e18a164e9cdc012305682e3900ecf3e621b461187a2f24f5207f752a9ba",
+    "python/controller.py": "cc1550946a238a55bca03a2e6403c298383827d2b5c6a0dc5959ad281ace23f2",
     "python/duck_thing.py": "c9d7de5e9211974bdc9e55ef79bc86bb8c3a85abfa3beac4af39314444ca2b10",
     "python/forward_avoidance.py": "95ab08db66397c2734ef710dd1c637f4d81633811c0703236b2dc8e5b5c091a3",
     "python/gamepad.py": "4a9e49a8ebb3b7c7a389fcbe233086349569175776408cc7e0525bb41d2b1639",
@@ -1079,7 +1079,7 @@
     "note": "XGO geometry differs from Microduck; geometry and foot anchors are derived from the XGO model. The brain is a reduced Python implementation focused on free exploration.",
     "sha256": {
       "python/autonomy.py": "430d0703e51a5ecfd022ec44b3e03d0709657fd96df13fb412da5c55df41fabe",
-      "python/explore.py": "66bda440c13ad243bd45c7afa0c7b30e0126bcb169e4d015cab34451ec97aac8",
+      "python/explore.py": "c9672bdc14aa0e82a15401f41f873ceaa4e6964540475c1fc0cb866c299eef87",
       "python/tof_geometry.py": "93c16a0f0e111e02ebd5257da89a9a200506b7886b051eff4d98cfdaadd234b8",
       "python/duck_kinematics.py": "b283c31249f4867a0b63f87e0fce5834bc684e8e84b779fa3a25abe13690d267",
       "python/odometry_tracker.py": "107f6f738a226735f1142948fc60a4e3a89112dd3310f4df48bec9d9b6b55da5",
@@ -1087,16 +1087,17 @@
       "python/models/xgoduck_robot_walk.xml": "e7375dfa446913e1f13bb7c05755b7451919ee1a369c9307910a90e7b07301e2",
       "assets/autonomy-ui.js": "7ccc570063c751b2e5293c5607982a606ddfbbbe48f761dd5e79501acf0d9719",
       "tests/test_autonomy.py": "7b45fe3b47e773d7c1c63755d3357034ca85dcc1149db23e61650aaf450d4f50",
-      "tests/test_explore.py": "7325a3d7ff61b855d2dc5724e46ce249710d4ed406181d67258bfdcf425a13c3",
+      "tests/test_explore.py": "79954e6533bfe952285ae25d22566762024a4e9792e2d73f18e41f10eaa9b3c3",
       "tests/test_tof_geometry.py": "7bb3024e555d49a5d061e407028943c9fadca60807086498b10298310804804c",
       "tests/test_duck_kinematics.py": "58a49c7afba031692365f3d94e39050841404d46382bf6f512be4f449c0407ac",
-      "docs/free-exploration.md": "caf0d56807683c59777e585cea98d862fb7d714120adad9f3f908a19f7c7fb86",
-      "docs/CHANGELOG.md": "273ef0c7809b9efe1c6ac03a42a2a81f4f94593924da44d8ca588ab159397b26",
+      "docs/free-exploration.md": "eff57939000c9e9913cb395069ba06c9d65a95b75c99830a241d628e3ebba379",
+      "docs/CHANGELOG.md": "6892af4f57de1b548648b7726f93aef8ff8345fe69d3202f0b33d961c0f00504",
       "python/main.py": "ddb013124fd47ffe679da6a47f6afe92563c3c920c07e3e066dbfc0aa15e5472",
       "python/voice_process.py": "ca09d3cbde1c35cf96a01df24f3f40d383346e85f9d34fa136f8814f690670a1",
       "python/vendor/luwu_os/apps/voice_chat/application.py": "e71c89df5dbc66cce90c4fe44bfdb11699c106a64c120422f12d88482194d734",
-      "python/controller.py": "cc3f3e18a164e9cdc012305682e3900ecf3e621b461187a2f24f5207f752a9ba",
-      "tests/test_emotion_reaction.py": "e477f76700bc971abd2d3f188125fc59d87c53fb2cf337455dcea5551ad6dec6"
+      "python/controller.py": "cc1550946a238a55bca03a2e6403c298383827d2b5c6a0dc5959ad281ace23f2",
+      "tests/test_emotion_reaction.py": "e477f76700bc971abd2d3f188125fc59d87c53fb2cf337455dcea5551ad6dec6",
+      "tests/test_voice_motion.py": "664a81670166093112d000b0f6fed4978b72f1ef9f1e0d55f0955b11eb92e7a1"
     }
   }
 }

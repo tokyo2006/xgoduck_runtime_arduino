@@ -72,22 +72,31 @@ class ExploreBrainTest(unittest.TestCase):
         self.assertIsNone(brain.goal)
         self.assertTrue(brain.blocked)
 
-    def test_reacting_zone_slows_and_steers_towards_clearer_side(self):
+    def test_reacting_zone_stops_and_turns_towards_clearer_side(self):
         brain = wander_brain()
         out = brain.step(0.05, (0, 0, 0), Obstacle(0.30, 1.0, 0.0))
-        self.assertGreater(out.vx, 0.0)
-        self.assertLess(out.vx, 0.16)
+        self.assertEqual(out.vx, 0.0)
+        self.assertEqual(out.state, 'turn')
         self.assertGreater(out.wz, 0.0)
         self.assertEqual(out.gate, 'reacting')
+        self.assertIsNone(brain.goal)
 
-    def test_reaction_steering_is_clamped_to_the_turn_limit(self):
+    def test_reacting_turn_uses_the_turn_limit(self):
         brain = wander_brain(goal=(4.0, 0.0))
-        brain.max_turn = 0.35
-        brain.wander_wz = 0.34
+        brain.max_turn = 0.25
         out = brain.step(0.05, (0, 0, 0), Obstacle(0.30, 1.0, 0.0))
         self.assertEqual(out.gate, 'reacting')
+        self.assertEqual(out.state, 'turn')
         self.assertLessEqual(out.wz, brain.max_turn + 1e-9)
-        self.assertGreater(out.wz, 0.0)
+        self.assertAlmostEqual(out.wz, brain.max_turn)
+
+    def test_reacting_turn_does_not_flip_on_the_next_noisy_read(self):
+        brain = wander_brain(goal=(4.0, 0.0))
+        first = brain.step(0.05, (0.0, 0.0, 0.0), Obstacle(0.30, 1.0, 0.0))
+        second = brain.step(0.05, (0.0, 0.0, 0.0), Obstacle(0.30, -1.0, 0.0))
+        self.assertGreater(first.wz, 0.0)
+        self.assertGreater(second.wz, 0.0)
+        self.assertEqual(second.state, 'turn')
 
     def test_pivot_first_when_goal_is_far_off_bearing(self):
         brain = wander_brain(goal=(0.0, 3.0))     # 90 degrees to the left
@@ -111,12 +120,16 @@ class ExploreBrainTest(unittest.TestCase):
         self.assertGreater(out.vx, 0.0)
         self.assertEqual(out.state, 'wander')
 
-    def test_small_bearing_error_walks_instead_of_pivoting(self):
-        # The upstream pivot threshold is 0.7 rad; a 0.5 rad goal is walkable.
-        brain = wander_brain(goal=(3.0 * math.cos(0.5), 3.0 * math.sin(0.5)))
+    def test_small_bearing_error_walks_without_pivoting(self):
+        brain = wander_brain(goal=(3.0 * math.cos(0.2), 3.0 * math.sin(0.2)))
         out = brain.step(0.05, (0.0, 0.0, 0.0), CLEAR)
         self.assertGreater(out.vx, 0.0)
         self.assertEqual(out.gate, 'clear')
+
+    def test_moderate_bearing_error_pivots_for_xgo_stability(self):
+        brain = wander_brain(goal=(3.0 * math.cos(0.5), 3.0 * math.sin(0.5)))
+        out = brain.step(0.05, (0.0, 0.0, 0.0), CLEAR)
+        self.assertEqual(out.vx, 0.0)
 
     def test_patience_timeout_is_not_an_arrival(self):
         brain = wander_brain(goal=(3.0, 0.0))
